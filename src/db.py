@@ -9,6 +9,8 @@ SQLAlchemy Core，測試用 SQLite、正式用 PostgreSQL。
   rounds          每一輪一列：處理了幾筆告警、幾個錯誤（服務自己不讀，給人查「這一輪有沒有跑、錯在哪」）
   deliveries      註記以外的出口（事故 API、修復請求、知識庫）送了什麼、哪些只是佔位：見 src/outputs.py
   observed_calls  看到的系統關係（誰呼叫誰、怎麼知道的、最後看到的時間）：見 src/graph.py
+  ontology_edges  Ontology 快照的邊（hosted_on／shared_key）：跨排程累積、不刪；計分在 src/ontology.py，這裡只照寫
+  ontology_runs   Ontology 快照每次排程一列：時間窗、每個服務抽了幾筆、哪些服務沒日誌或查失敗
 """
 from __future__ import annotations
 
@@ -96,6 +98,38 @@ calls = sa.Table(
     sa.Column("times", sa.Integer, nullable=False, default=1),   # 看到幾次（每一輪最多算一次，不是請求數）
     sa.UniqueConstraint("caller", "callee", "source"),
 )
+
+ontology_edges = sa.Table(
+    "ontology_edges", metadata,   # 只存結構（欄位名稱、值的長相、比例、次數），不存業務鍵的原始值（CLAUDE.md 第 1 節 Ontology 快照的規則 1）
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("kind", sa.String(16), nullable=False),            # hosted_on／shared_key
+    sa.Column("a", sa.String(255), nullable=False),              # hosted_on：服務；shared_key：字母序較小的服務（方向不明）
+    sa.Column("b", sa.String(255), nullable=False),              # hosted_on：主機；shared_key：字母序較大的服務
+    sa.Column("key", sa.String(255), nullable=False, default="", server_default="''"),   # shared_key：「a 的欄位↔b 的欄位」；hosted_on：空字串
+    sa.Column("detail", sa.Text, nullable=False, default="{}"),  # JSON：欄位名稱、值的長相、包含比例、筆數
+    sa.Column("first_seen", TS, nullable=False),
+    sa.Column("last_seen", TS, nullable=False, index=True),
+    sa.Column("runs_seen", sa.Integer, nullable=False),          # 看到這條邊的排程次數
+    sa.Column("runs_both_active", sa.Integer, nullable=False),   # 兩端都有日誌的排程次數（分母）
+    sa.Column("last_run_id", sa.Integer),
+    sa.UniqueConstraint("kind", "a", "b", "key"),
+)
+
+ontology_runs = sa.Table(
+    "ontology_runs", metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("started_at", TS, nullable=False),
+    sa.Column("finished_at", TS),                                # 空的 = 跑到一半掛了；事故端只讀有寫完的
+    sa.Column("window_start", TS, nullable=False),
+    sa.Column("window_end", TS, nullable=False),
+    sa.Column("sampled", sa.Text, nullable=False, default="{}"),  # JSON：{服務: 抽到幾筆}
+    sa.Column("silent", sa.Text, nullable=False, default="[]"),   # JSON：這次沒日誌的服務（它的邊這次不計分）
+    sa.Column("failed", sa.Text, nullable=False, default="{}"),   # JSON：{服務: 例外名稱}
+    sa.Column("edges_written", sa.Integer, nullable=False, default=0),
+    sa.Column("access_log", sa.Text, nullable=False, default="{}"),  # JSON：{被呼叫端: {matched, self, ambiguous, no_owner 各幾筆}}
+)
+
+EDGE_FIELDS = ("kind", "a", "b", "key", "detail", "first_seen", "last_seen", "runs_seen", "runs_both_active")
 
 MEMBER_TIMES = ("starts_at", "ends_at")
 
@@ -282,6 +316,82 @@ class Database:
             recent = conn.execute(sa.select(incidents.c.services).order_by(incidents.c.started_at.desc()).limit(limit))
             names |= {name for (raw,) in recent for name in json.loads(raw)}
         return names
+
+    # ── Ontology 快照 ──
+
+    def start_run(self, window_start: datetime, window_end: datetime, now: datetime) -> int:
+        with self.engine.begin() as conn:
+            return conn.execute(sa.insert(ontology_runs).values(
+                started_at=now, window_start=window_start, window_end=window_end)).inserted_primary_key[0]
+
+    def finish_run(self, run_id: int, *, sampled: dict[str, int], silent: list[str], failed: dict[str, str],
+                   edges_written: int, now: datetime, access_log: dict[str, dict[str, int]] | None = None) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(sa.update(ontology_runs).where(ontology_runs.c.id == run_id).values(
+                finished_at=now, sampled=json.dumps(sampled, ensure_ascii=False, sort_keys=True),
+                silent=json.dumps(sorted(silent), ensure_ascii=False), failed=json.dumps(failed, ensure_ascii=False, sort_keys=True),
+                edges_written=edges_written, access_log=json.dumps(access_log or {}, ensure_ascii=False, sort_keys=True)))
+
+    @staticmethod
+    def _run(r: Any) -> dict[str, Any]:
+        return {"id": r["id"], "started_at": _iso(r["started_at"]), "finished_at": _iso(r["finished_at"]),
+                "window_start": _iso(r["window_start"]), "window_end": _iso(r["window_end"]),
+                "sampled": json.loads(r["sampled"]), "silent": json.loads(r["silent"]), "failed": json.loads(r["failed"]),
+                "edges_written": r["edges_written"], "access_log": json.loads(r["access_log"] or "{}")}
+
+    def latest_run(self) -> dict[str, Any] | None:
+        """最後一次有寫完的排程（finished_at 不是空的）；一次都沒有 = None。"""
+        with self.engine.connect() as conn:
+            row = conn.execute(sa.select(ontology_runs).where(ontology_runs.c.finished_at.is_not(None))
+                               .order_by(ontology_runs.c.finished_at.desc(), ontology_runs.c.id.desc()).limit(1)).mappings().first()
+        return self._run(row) if row else None
+
+    def upsert_ontology_edges(self, rows: list[dict[str, Any]], run_id: int) -> int:
+        """照寫：每一列是 src/ontology.py 算好的整條邊（EDGE_FIELDS），同一個 (kind, a, b, key) 已經有就覆蓋。
+        時間可以是 datetime 或 all_ontology_edges 讀出來的 ISO 字串（計分後原樣寫回）。
+        這裡不計分、不刪；回傳寫了幾條。"""
+        with self.engine.begin() as conn:
+            for row in rows:
+                values = {k: _time(row[k]) if k in ("first_seen", "last_seen") and isinstance(row[k], str) else row[k]
+                          for k in EDGE_FIELDS if k != "detail"} | {
+                    "key": row.get("key", ""), "last_run_id": run_id,
+                    "detail": json.dumps(row.get("detail", {}), ensure_ascii=False, sort_keys=True)}
+                same = sa.and_(*(ontology_edges.c[k] == values[k] for k in ("kind", "a", "b", "key")))
+                if conn.execute(sa.update(ontology_edges).where(same).values(**values)).rowcount == 0:
+                    conn.execute(sa.insert(ontology_edges).values(**values))
+        return len(rows)
+
+    @staticmethod
+    def _edge(r: Any) -> dict[str, Any]:
+        return {"kind": r["kind"], "a": r["a"], "b": r["b"], "key": r["key"] or "", "detail": json.loads(r["detail"] or "{}"),
+                "first_seen": _iso(r["first_seen"]), "last_seen": _iso(r["last_seen"]), "runs_seen": r["runs_seen"],
+                "runs_both_active": r["runs_both_active"], "last_run_id": r["last_run_id"]}
+
+    def all_ontology_edges(self) -> list[dict[str, Any]]:
+        """全部的邊（排程計分要用：兩端都有日誌但這次沒看到的邊，分母也要加一）。"""
+        with self.engine.connect() as conn:
+            rows = conn.execute(sa.select(ontology_edges).order_by(ontology_edges.c.id)).mappings().all()
+        return [self._edge(r) for r in rows]
+
+    def ontology_neighbors(self, services: list[str], limit: int) -> list[dict[str, Any]]:
+        """跟這些系統有關的邊：shared_key 的任一端是它；hosted_on 是它自己所在的主機，以及同一台主機上別的服務。
+        排序只是算術、不設門檻（CLAUDE.md 第 99 節第 3 把尺）：活躍比例（runs_seen ÷ runs_both_active）由大到小，
+        同比例的最近看到的在前；回傳最多 limit 條。"""
+        if not services:
+            return []
+        with self.engine.connect() as conn:
+            hosted = sa.and_(ontology_edges.c.kind == "hosted_on", ontology_edges.c.a.in_(services))
+            hosts = [h for (h,) in conn.execute(sa.select(ontology_edges.c.b).where(hosted).distinct())]
+            rows = conn.execute(sa.select(ontology_edges).where(sa.or_(
+                sa.and_(ontology_edges.c.kind != "hosted_on",
+                        sa.or_(ontology_edges.c.a.in_(services), ontology_edges.c.b.in_(services))),
+                sa.and_(ontology_edges.c.kind == "hosted_on", ontology_edges.c.b.in_(hosts))))).mappings().all()
+        edges = [self._edge(r) for r in rows]
+        for e in edges:
+            e["active_ratio"] = e["runs_seen"] / e["runs_both_active"] if e["runs_both_active"] else None
+        edges.sort(key=lambda e: e["last_seen"] or "", reverse=True)
+        edges.sort(key=lambda e: -(e["active_ratio"] or 0))
+        return edges[:limit]
 
     # ── 執行紀錄 ──
 

@@ -1,0 +1,35 @@
+{{- if .Values.ontology.schedule }}
+# Ontology 快照：每次跑一次就結束（python -m src.snapshot）。跟服務共用映像檔、config.yaml 與 PostgreSQL。
+# 不進服務的工作執行緒（CLAUDE.md 第 1 節「單副本」）；上一次還沒跑完就不起新的。
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-snapshot
+  labels: {app.kubernetes.io/name: aiops-lite, app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: snapshot}
+spec:
+  schedule: {{ .Values.ontology.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0   # 失敗不重跑：查不到的系統已經記進 ontology_runs，下一次排程再抽
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: aiops-lite, app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: snapshot}
+        spec:
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+          containers:
+            - name: snapshot
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["python", "-m", "src.snapshot"]
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+              volumeMounts:
+                - {name: config, mountPath: /etc/aiops, readOnly: true}
+              resources: {{ toJson .Values.ontology.resources }}
+          volumes:
+            - name: config
+              secret: {secretName: {{ .Release.Name }}-config, defaultMode: 0440}
+{{- end }}

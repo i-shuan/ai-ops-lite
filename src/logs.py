@@ -10,6 +10,9 @@ config.yaml 的 logs.type 決定用哪一個（main.py 的 log_store）。分析
   count_phrases     幾種錯誤在事故期間與事故前各出現幾筆
   count_logs        錯誤日誌是 0 筆時：整段時間有幾筆、這些系統有幾筆
   search_timeline   用批號／載具這類關聯碼把跨系統的日誌撈回來（不限等級）
+  sample            Ontology 快照用：每個系統各抽幾筆原文（不限等級，最新的在前）
+  count_values      Ontology 快照用：一批值在每個系統各出現幾筆（比對訊息文字，或比對某個欄位）
+  services          Ontology 快照用：這段時間有日誌的系統有哪些
 
 每一筆日誌都是「一層的字典」：時間在 "_time"（RFC3339 字串）、訊息本文在 "_msg"，其他欄位用帶點的鍵（"service.name"）。
 這是 VictoriaLogs 原本回的樣子；Elasticsearch 的巢狀文件由 _row() 攤平成同一種。
@@ -37,6 +40,7 @@ class LogFields:
     level: str = "log.level"   # "" = 日誌沒有等級欄位：改用訊息文字裡的等級字樣挑錯誤日誌
     time: str = "@timestamp"
     message: str = "message"
+    client_address: str = "client.address"   # 存取日誌的請求來源位址；只有 Ontology 快照用（graph.access_calls）。"" = 不學 access_log 關係
 
 
 def _level_words(levels: tuple[str, ...]) -> list[str]:
@@ -74,6 +78,9 @@ class LogStore(Protocol):
     def count_phrases(self, items: list[tuple[str, list[str], tuple[str, ...]]], start: datetime, end: datetime,
                       before_start: datetime) -> list[tuple[int, int]]: ...
     def search_timeline(self, field: str, values: list[str], start: datetime, end: datetime, size: int) -> dict[str, dict[str, Any]]: ...
+    def sample(self, services: list[str], start: datetime, end: datetime, size: int) -> dict[str, list[dict[str, Any]]]: ...
+    def count_values(self, values: list[str], services: list[str], start: datetime, end: datetime, field: str = "") -> dict[str, dict[str, int]]: ...
+    def services(self, start: datetime, end: datetime, limit: int) -> list[str]: ...
     explore_type: str   # Grafana 上這種資料源的外掛型別（Explore 網址用）
     def explore_query(self, services: list[str]) -> dict[str, Any]: ...
 
@@ -176,6 +183,41 @@ class VictoriaLogs:
         for row in totals:
             out.setdefault(str(row.get(field, "")), {"hits": [], "total": 0})["total"] = int(row.get("total", 0))
         return out
+
+    def sample(self, services: list[str], start: datetime, end: datetime, size: int) -> dict[str, list[dict[str, Any]]]:
+        """Ontology 快照用：每個系統各取時間窗內最新的 size 筆（不限等級），帶全部欄位。一次請求。
+        回傳 {系統: [日誌…]}；沒有日誌的系統是空清單（快照把它記成靜默）。"""
+        out: dict[str, list[dict[str, Any]]] = {service: [] for service in services}
+        if not services:
+            return out
+        rows = self._query(f"{_in(self.fields.service, services)} | sort by ({TIME_FIELD}) desc "
+                           f"partition by ({_q(self.fields.service)}) limit {size}", start, end)
+        for row in rows:
+            out.setdefault(str(row.get(self.fields.service, "")), []).append(row)
+        return out
+
+    def count_values(self, values: list[str], services: list[str], start: datetime, end: datetime, field: str = "") -> dict[str, dict[str, int]]:
+        """Ontology 快照用：每個值在每個系統出現幾筆。field 是空的 = 比對訊息文字（值用 seq 當片語比對：完整的詞、分大小寫）；
+        有給 = 那個欄位的值要完全一樣。全部寫成同一條查詢的 stats by (系統) count() if (…)，一次請求。
+        回傳 {值: {系統: 筆數}}，沒出現的是 0。"""
+        out = {value: {service: 0 for service in services} for value in values}
+        if not values or not services:
+            return out
+        matches = [f"{_q(field)}:={_q(value)}" if field else f"{MESSAGE_FIELD}:seq({_q(value)})" for value in values]
+        parts = ", ".join(f"count() if ({m}) as v{n}" for n, m in enumerate(matches))
+        rows = self._query(f"{_in(self.fields.service, services)} ({' or '.join(matches)}) "
+                           f"| stats by ({_q(self.fields.service)}) {parts}", start, end)
+        for row in rows:
+            service = str(row.get(self.fields.service, ""))
+            for n, value in enumerate(values):
+                out[value][service] = int(row.get(f"v{n}", 0))
+        return out
+
+    def services(self, start: datetime, end: datetime, limit: int) -> list[str]:
+        """Ontology 快照用：這段時間有日誌的系統名稱（有設 logs.extra_filter 的話只看它圈的範圍），筆數多的在前，最多 limit 個。"""
+        rows = self._query(f"* | stats by ({_q(self.fields.service)}) count() as n", start, end)
+        named = [(str(row.get(self.fields.service, "")), int(row.get("n", 0))) for row in rows]
+        return [name for name, _n in sorted(named, key=lambda x: (-x[1], x[0])) if name][:limit]
 
 
 # ── Elasticsearch ──
@@ -299,3 +341,39 @@ class Elasticsearch:
                    "query": {"bool": {"filter": [self._window(start, end), _either(field, [value])]}}} for value in values]
         responses = self._msearch(bodies, "關聯時間線查詢")
         return {value: {"hits": self._hits(resp), "total": self._total(resp)} for value, resp in zip(values, responses)}
+
+    def sample(self, services: list[str], start: datetime, end: datetime, size: int) -> dict[str, list[dict[str, Any]]]:
+        """每個系統一個子查詢（各自最新的 size 筆，不限等級），一次 _msearch 送出。"""
+        if not services:
+            return {}
+        window, newest_first = self._window(start, end), [{self.fields.time: "desc"}]
+        bodies = [{"size": size, "sort": newest_first, "query": {"bool": {"filter": [
+            window, _either(self.fields.service, [service])]}}} for service in services]
+        responses = self._msearch(bodies, "抽樣查詢")
+        return {service: self._hits(resp) for service, resp in zip(services, responses)}
+
+    def count_values(self, values: list[str], services: list[str], start: datetime, end: datetime, field: str = "") -> dict[str, dict[str, int]]:
+        """每個 (值, 系統) 一個子查詢，只數筆數，一次 _msearch 送出。field 是空的 = 值用 match_phrase 比對訊息欄位（要是 text 型別；
+        分析器會轉小寫，所以不分大小寫，跟 VictoriaLogs 的 seq 不同）；有給 = 那個欄位的值要完全一樣（keyword 或 .keyword）。
+        不用 terms 聚合：系統欄位可能是 text，不能聚合。"""
+        out = {value: {service: 0 for service in services} for value in values}
+        pairs = [(value, service) for value in values for service in services]
+        if not pairs:
+            return out
+        window = self._window(start, end)
+        bodies = [{"size": 0, "track_total_hits": True, "query": {"bool": {"filter": [
+            window, _either(self.fields.service, [service]),
+            _either(field, [value]) if field else {"match_phrase": {self.fields.message: value}}]}}} for value, service in pairs]
+        for (value, service), resp in zip(pairs, self._msearch(bodies, "值的計數查詢")):
+            out[value][service] = self._total(resp)
+        return out
+
+    def services(self, start: datetime, end: datetime, limit: int) -> list[str]:
+        """這段時間有日誌的系統名稱，筆數多的在前，最多 limit 個。用 terms 聚合，所以系統欄位要是 keyword 型別：
+        是 text 的話 ES 會回錯（GrafanaError），要回頭改索引的 mapping，程式不替它換欄位（CLAUDE.md：資料來源的缺口不在程式裡補）。"""
+        body = {"size": 0, "query": {"bool": {"filter": [self._window(start, end)]}},
+                "aggs": {"services": {"terms": {"field": self.fields.service, "size": limit}}}}
+        resp = self._msearch([body], "系統清單查詢")[0]
+        buckets = ((resp.get("aggregations") or {}).get("services") or {}).get("buckets") or []
+        named = [(str(b.get("key", "")), int(b.get("doc_count", 0))) for b in buckets]
+        return [name for name, _n in sorted(named, key=lambda x: (-x[1], x[0])) if name]

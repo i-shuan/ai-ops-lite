@@ -54,6 +54,7 @@ logs:                                    # 整段可以不寫：沒設 datasourc
     #                                      # 會誤撈（見 README.md 第 9 節「日誌」）；其他欄位不能留空
     # time: "@timestamp"                 # 只有 elasticsearch 能設（VictoriaLogs 的時間與訊息固定是 _time、_msg）
     # message: message                   # 只有 elasticsearch 能設
+    # client_address: client.address     # 存取日誌的請求來源位址（IIS 的 c-ip）；Ontology 快照拿它學「誰呼叫誰」（access_log）。"" = 不學
   # extra_filter: '{namespace="factory"}'  # 只有 victorialogs：加在每一條查詢最前面的 LogsQL 條件，只看某一部分的日誌
   # index: "factory-logs-*"              # 只有 elasticsearch：要查的索引；不寫 = "*"
   # error_levels: [ERROR, error, Error, FATAL, fatal, CRITICAL, critical]   # 日誌等級是這些值才算錯誤（大小寫不同要分開列）
@@ -124,3 +125,10 @@ close_after_seconds: 300                 # 成員告警全部 resolved 之後，
 
 # annotation:
 #   max_rule_links: 5                    # 註記第 3 行最多列幾條「調整優先權」的規則連結
+
+# ontology:                              # Ontology 快照（K8s CronJob 跑 python -m src.snapshot；服務本身不讀這一段）
+#   window_hours: 24                     # 一次排程看多長的時間窗（1～168）
+#   sample_size: 2000                    # 每個系統抽幾筆原文（100～50000）
+#   max_keys: 20                         # 每個系統最多幾個候選業務鍵拿去反查（1～200）
+#   max_values_per_key: 50               # 每個候選鍵最多拿幾個值去反查（1～500）
+#                                        # 以上全部是成本上限、不是判斷門檻；涵蓋了多少寫進資料庫的 ontology_runs 表

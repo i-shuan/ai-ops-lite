@@ -74,6 +74,11 @@ class Settings:
     healthcheck_stuck_seconds: int = 600       # 同一輪跑超過這麼久，/healthz 回 503
     rounds_retention_days: int = 90            # rounds 表保留幾天
     annotation_max_rule_links: int = 5         # 註記最後一行最多列幾條規則連結
+    # Ontology 快照（src/snapshot.py）：全部是成本上限，不是判斷門檻；起始值未驗證泛化（使用者同意起始值，2026-12-18）
+    ontology_window_hours: int = 24            # 一次排程看多長的時間窗
+    ontology_sample_size: int = 2000           # 每個系統抽幾筆原文
+    ontology_max_keys: int = 20                # 每個系統最多幾個候選業務鍵拿去反查
+    ontology_max_values_per_key: int = 50      # 每個候選鍵最多拿幾個值去反查
 
     @classmethod
     def load(cls, path: str | None = None) -> "Settings":
@@ -215,10 +220,14 @@ FIELDS: tuple[tuple[str, str, str | None, str, Any, Any], ...] = (
     ("healthcheck_stuck_seconds", "healthcheck", "stuck_seconds", INT, 30, None),
     ("rounds_retention_days", "", "rounds_retention_days", INT, 1, None),
     ("annotation_max_rule_links", "annotation", "max_rule_links", INT, 0, None),
+    ("ontology_window_hours", "ontology", "window_hours", INT, 1, 168),
+    ("ontology_sample_size", "ontology", "sample_size", INT, 100, 50000),
+    ("ontology_max_keys", "ontology", "max_keys", INT, 1, 200),
+    ("ontology_max_values_per_key", "ontology", "max_values_per_key", INT, 1, 500),
     *((key, "", key, INT, TIMING_MINIMUM[key], None) for key in TIMING_DEFAULTS),
 )
 # 區段照這個順序檢查鍵名（第一個寫錯的先報）。outputs 由 output_options 自己檢查（它的子區段比較深）
-SECTIONS = ("grafana", "webhook", "database", "llm", "logs", "traces", "labels", "metrics", "healthcheck", "annotation")
+SECTIONS = ("grafana", "webhook", "database", "llm", "logs", "traces", "labels", "metrics", "healthcheck", "annotation", "ontology")
 # 整段交給專門函式的區段，它們認得的鍵
 WHOLE_SECTION_KEYS = {
     "labels": {"detect", "severity", "service", "default_severity", "remediation"},
@@ -415,17 +424,17 @@ def one_of(section: dict[str, Any], key: str, default: str, choices: tuple[str, 
 
 
 def log_field_names(logs: dict[str, Any], logs_type: str) -> LogFields:
-    """logs.fields：日誌裡各個欄位叫什麼。service、level 兩種來源都有；time、message 只有 Elasticsearch 能設
-    （VictoriaLogs 的時間與訊息固定是 _time、_msg）。唯一可以留空的是 level：改用訊息文字挑錯誤日誌。"""
+    """logs.fields：日誌裡各個欄位叫什麼。service、level、client_address 兩種來源都有；time、message 只有 Elasticsearch 能設
+    （VictoriaLogs 的時間與訊息固定是 _time、_msg）。可以留空的是 level（改用訊息文字挑錯誤日誌）與 client_address（不學 access_log 關係）。"""
     raw = logs.get("fields") or {}
     if not isinstance(raw, dict):
         raise ConfigError("logs.fields 要是 欄位用途: 欄位名稱 的對照")
-    allowed = {"service", "level"} | ({"time", "message"} if logs_type == "elasticsearch" else set())
+    allowed = {"service", "level", "client_address"} | ({"time", "message"} if logs_type == "elasticsearch" else set())
     check_keys(raw, allowed, "logs.fields")
     values = {k: text(raw, k, getattr(LogFields(), k), "logs.fields.") for k in raw}
-    empty = [k for k, v in values.items() if not v and k != "level"]
+    empty = [k for k, v in values.items() if not v and k not in ("level", "client_address")]
     if empty:
-        raise ConfigError(f"logs.fields 的欄位名稱不能是空的（只有 level 可以留空）：{empty}")
+        raise ConfigError(f"logs.fields 的欄位名稱不能是空的（只有 level 可以留空；client_address 留空 = 不學 access_log 關係）：{empty}")
     return LogFields(**values)
 
 

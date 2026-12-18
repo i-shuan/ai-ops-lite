@@ -79,6 +79,14 @@ metrics:         # datasourceUid 或 queries 留空 = RCA 沒有指標走勢這�
 timezone: Asia/Taipei
 logLevel: INFO
 
+# Ontology 快照：每天跑一次的 CronJob（python -m src.snapshot，同一個映像檔、同一份 config.yaml）。
+# schedule 留空 = 不部署。抽多少的上限寫在 extraConfig 的 ontology 區段（見 config.example.yaml）。
+ontology:
+  schedule: "0 3 * * *"    # cron 格式，叢集的時區（多半是 UTC）
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
+
 # 進階的選填設定：照 config.yaml 的結構寫，會合併進產生的 config.yaml（同名的鍵以這裡為準）。
 # 可用的鍵與預設值見 config.example.yaml 裡註解掉的那些行，以及 README.md 第 10 節。平常留空。例如：
 #   extraConfig:

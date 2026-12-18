@@ -185,6 +185,10 @@ record("count_phrases_unparsed", lambda: vlogs("unparsed", K8S).count_phrases(
 for name in ("factory", "count-mismatch", "count-no-errors", "count-empty"):
     record(f"count_logs_{name}", lambda: vlogs(name).count_logs(SERVICES, START, END))
 record("search_timeline", lambda: vlogs("factory").search_timeline("lot_id", ["LOT24A0031", "LOT24A0060", "LOT-NOPE"], START, END, 2))
+record("sample", lambda: vlogs("factory").sample(SERVICES + ["nobody"], START, END, 2))   # Ontology 快照（2026-12-18 加）
+record("count_values", lambda: vlogs("factory").count_values(["S6F12", "lot.dispatch", "HSMS", "NOPE"], SERVICES, START, END))
+record("count_values_field", lambda: vlogs("factory").count_values(["LOT24A0031", "LOT-NOPE"], SERVICES, START, END, field="lot_id"))
+record("services", lambda: vlogs("factory").services(START, END, 10))
 record("quoted_service_name", lambda: vlogs("factory").search_errors(['a"b\\c'], START, END, 5))
 record("bad_filter", lambda: vlogs("", raw_filter="{dataset=").search_errors(SERVICES, START, END, 5))
 (HERE / "victoria_logs.json").write_text(json.dumps({

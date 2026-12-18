@@ -1,14 +1,16 @@
 """系統之間的關係：全部從資料來，沒有手寫的設定（使用者的決定，2026-11-27）。
 
-三個來源，都只記「真的看到的東西」，存進資料庫的 observed_calls 表（db.record_calls），各自標來源：
+四個來源，都只記「真的看到的東西」，存進資料庫的 observed_calls 表（db.record_calls），各自標來源：
   service_graph  Trace 資料庫自己統計的誰呼叫誰。兩種都要對方有開才有：
                  Tempo：metrics-generator 的 service graph 指標，存在另一個 Prometheus 相容的資料源，有請求數與失敗數（service_graph）
                  VictoriaTraces：-servicegraph.enableTask，從同一個 Jaeger 資料源的 /api/dependencies 讀，只有誰呼叫誰（dependencies）
   trace          事故時撈到的呼叫鏈裡的父子關係（gather.calls_in）
   log            某個系統的錯誤日誌裡，原樣出現另一個已知系統的名稱（mentions）。方向不一定是呼叫，比前兩種弱
+  access_log     B 的存取日誌寫著請求來自哪個位址（client.address），那個位址只住著 A 一個系統，就記 A 呼叫 B（access_calls）。
+                 位址怎麼對回系統靠 Ontology 快照的 hosted_on（ontology.ip_owners）；由 src/snapshot.py 在排程裡算、寫進來，不在事故的一輪裡做
 
 兩個用途：
-  1. 合併事故：這裡只提供事實（這段時間誰呼叫誰、失敗幾次、誰的日誌指名誰）；要不要併成一張的規則在 grouping.failing_links。
+  1. 合併事故（access_log 不算，只有這一輪即時看到的才傳進去）：這裡只提供事實（這段時間誰呼叫誰、失敗幾次、誰的日誌指名誰）；要不要併成一張的規則在 grouping.failing_links。
      只是「平常有呼叫關係」不算：大家都連的元件不會把不相干的告警拉成同一張。
   2. 給 LLM 當線索：跟事故的系統有關的關係附進證據（main.py 用 db.calls_touching 取）。
 
@@ -22,6 +24,7 @@ from datetime import datetime
 from typing import Any
 
 from src import promql
+from src.ontology import address
 from src.grafana import DatasourceProxy, Grafana, GrafanaError
 from src.promql import MAX_RANGE_MINUTES, Window
 
@@ -204,3 +207,38 @@ def prune(first: list[dict[str, Any]], second: list[dict[str, Any]], live: list[
     growth = lambda e: e.get("p95_ratio", e.get("avg_ratio"))
     order = sorted(range(len(out)), key=lambda i: (out[i]["hops"], growth(out[i]) is None, -(growth(out[i]) or 0), i))
     return [out[i] for i in order][:limit]
+
+
+def access_calls(rows_by_service: dict[str, list[dict[str, Any]]], owners: dict[str, set[str]],
+                 field: str) -> tuple[list[tuple[str, str]], dict[str, dict[str, int]]]:
+    """存取日誌的來源位址 → (呼叫端, 被呼叫端)。純函式。rows_by_service 是 LogStore.sample 的結果（被呼叫端 → 它的日誌列），
+    owners 是 ontology.ip_owners 的結果，field 是來源位址的欄位（logs.fields.client_address）。
+    只在一個位址剛好對到一個系統、而且不是被呼叫端自己時才算（R3：對不準的寧可不記，不猜）：
+      matched    對到唯一的系統 → 記成關係
+      self       對到的就是被呼叫端自己（同主機的健康檢查、本機代理）→ 不記
+      ambiguous  同一個位址住著好幾個系統（一台主機跑好幾個服務）→ 分不出是誰，不記
+      no_owner   對不到任何系統（負載平衡器、使用者的電腦、沒送日誌或沒寫主機 IP 的系統）→ 不記
+    第二個回傳值是每個被呼叫端這四種各幾筆，照實寫進 ontology_runs，看得出漏了多少。
+    經過負載平衡器或代理時，來源位址是它們的：它們自己也送日誌（有 hosted_on）就記成「代理 → 被呼叫端」，否則算 no_owner；
+    不讀 X-Forwarded-For 之類的轉送標頭去猜原本的呼叫端。"""
+    pairs: dict[tuple[str, str], None] = {}
+    coverage: dict[str, dict[str, int]] = {}
+    for callee, rows in rows_by_service.items():
+        counts = {"matched": 0, "self": 0, "ambiguous": 0, "no_owner": 0}
+        for row in rows:
+            raw = row.get(field)
+            if raw in (None, ""):
+                continue
+            who = owners.get(address(str(raw)), set())
+            if not who:
+                counts["no_owner"] += 1
+            elif len(who) > 1:
+                counts["ambiguous"] += 1
+            elif who == {callee}:
+                counts["self"] += 1
+            else:
+                counts["matched"] += 1
+                pairs[(next(iter(who)), callee)] = None
+        if any(counts.values()):
+            coverage[callee] = counts
+    return list(pairs), coverage
