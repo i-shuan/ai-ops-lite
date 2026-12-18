@@ -120,13 +120,15 @@ def status(edge) -> str                                                     # "�
 ### `src/snapshot.py`（排程入口：`python -m src.snapshot`，Helm 的 CronJob）—— 已實作（第 4 步）
 
 ```python
-def run(settings: Settings, *, now: datetime, logs: LogStore, db: Database) -> dict   # 回傳這次的 ontology_runs 內容
+def run(settings: Settings, *, now: datetime, logs: LogStore, db: Database, grafana: Grafana | None = None) -> dict   # 回傳這次的 ontology_runs 內容
 ```
 
 流程：`db.start_run` → `logs.services` → `logs.sample` → `ontology.hosted_on`、`ontology.candidates` →
 每個候選：別的系統有同名欄位的用 `count_values(field=…)`，其餘系統比對訊息文字 → `ontology.shared_key_edge`／`is_seen` →
 `ontology.score_run` → `db.upsert_ontology_edges` → `db.finish_run`。
 「分母」只在兩端都有日誌、而且這次真的比到時才加：沒排進候選、查詢失敗、靜默都不動（凍結）。
+
+有給 `grafana` 時另外讀一次 service graph（`main.service_graph_of`，跟一輪用的同一個讀法；Tempo 的區間、VictoriaTraces 的 lookback 最長一天），寫 `observed_calls`（`source=service_graph`，只記誰呼叫誰）。一輪只在有新告警時讀，這裡讓沒出過事的系統也記得到（使用者決定，2026-12-18，為了關係圖完整）。跟一輪記的是同一種邊：照樣是給事故的線索（`calls_touching`），**不進合併**（`failing_links` 只收那一輪即時讀到的）。讀不到只記 log，不寫進 `ontology_runs.failed`、不影響日誌的部分。
 
 ### `access_log`（第 5 步）—— 已實作
 

@@ -10,6 +10,9 @@
        結構化欄位 → 別的系統同名欄位的值要完全一樣；再到其他系統的訊息文字裡找
      共用的值夠多（ontology.is_seen）就算這次看到；比例照實記下
   5. ontology.score_run 計分（只有兩端都有日誌、而且真的比到的邊才動分母），寫進 ontology_edges；這次的涵蓋寫進 ontology_runs
+另外（跟日誌無關）：讀一次這個時間窗的 service graph（Trace 資料庫自己的誰呼叫誰），寫進 observed_calls（source＝service_graph）。
+事故的一輪只在有告警時才讀，一直沒出事的系統就不會被記下；這裡補上，讓關係圖看得到它們。只記誰呼叫誰（不存次數與延遲），
+跟一輪裡記的是同一種邊、一樣只當線索：合併事故只看那一輪即時讀到的（grouping.failing_links），不讀資料庫。
 
 業務鍵的值只在記憶體裡（CLAUDE.md 第 1 節 Ontology 快照的規則 1）。查詢失敗不讓整次失敗：失敗的系統記進 failed、它的邊不計分；
 遇到 GrafanaUnreachable 就不再對這個來源發查詢（不每一條都再等一次逾時），已經比完的照寫。
@@ -25,17 +28,20 @@ from src import graph, ontology
 from src.config import ConfigError, Settings
 from src.db import Database
 from src.grafana import Grafana, GrafanaError, GrafanaUnreachable
-from src.main import log_store, setup_logging
+from src.main import log_store, service_graph_of, setup_logging
 
 log = logging.getLogger("aiops_lite.snapshot")
 MAX_SERVICES = 500   # 一次最多抽幾個系統（成本上限，跟 db.known_systems 同一個量級）；超過的照筆數少的先略過，記在 log
 
 
-def run(settings: Settings, *, now: datetime, logs: Any, db: Database) -> dict[str, Any]:
-    """跑一次排程，回傳這次的 ontology_runs 列（db.latest_run 的形狀）。logs 是 LogStore；沒有日誌來源就什麼都不抽。"""
+def run(settings: Settings, *, now: datetime, logs: Any, db: Database, grafana: Grafana | None = None) -> dict[str, Any]:
+    """跑一次排程，回傳這次的 ontology_runs 列（db.latest_run 的形狀）。logs 是 LogStore；沒有日誌來源就什麼都不抽。
+    grafana：給了就順便讀一次 service graph（沒設 Trace、查不動都只是這次沒有，不影響日誌的部分）。"""
     now = now.astimezone(timezone.utc)
     start = now - timedelta(hours=settings.ontology_window_hours)
     run_id = db.start_run(start, now, now)
+    if grafana is not None:
+        _service_graph(settings, grafana, db, start, now)
     sampled: dict[str, int] = {}
     failed: dict[str, str] = {}
     try:
@@ -117,6 +123,18 @@ def _access_log(settings: Settings, db: Database, now: datetime, active_rows: di
     return coverage
 
 
+def _service_graph(settings: Settings, grafana: Grafana, db: Database, start: datetime, now: datetime) -> None:
+    """這個時間窗 service graph 上的誰呼叫誰 → observed_calls。查不動 graph.read_service_graph 會記 log、回空的。
+    Tempo 的查詢區間跟 VictoriaTraces 的 lookback 最長一天（promql.MAX_RANGE_MINUTES），時間窗設更長也只看最近一天。"""
+    if not settings.graph_retention_days:   # 關係整個關掉（traces.graph_retention_days: 0）
+        return
+    edges = service_graph_of(settings, grafana, start, now)
+    if edges:
+        db.record_calls([(e["caller"], e["callee"]) for e in edges], "service_graph", now, settings.graph_retention_days,
+                        [(e["caller"], e["callee"]) for e in edges if e["kind"] == "messaging"])
+    log.info("service graph：記了 %d 條呼叫", len(edges))
+
+
 def _finish(db: Database, run_id: int, start: datetime, now: datetime, **result: Any) -> dict[str, Any]:
     db.finish_run(run_id, now=now, **result)
     return {"id": run_id, "window_start": start.isoformat(), "window_end": now.isoformat(), **result}
@@ -135,7 +153,7 @@ def main() -> int:
             return 2
         db = Database(settings.database_url)
         try:
-            result = run(settings, now=datetime.now(timezone.utc), logs=logs, db=db)
+            result = run(settings, now=datetime.now(timezone.utc), logs=logs, db=db, grafana=grafana)
         finally:
             db.close()
     except ConfigError as e:

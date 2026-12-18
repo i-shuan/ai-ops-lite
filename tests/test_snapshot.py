@@ -158,3 +158,39 @@ def test_access_log_learning_is_off_without_the_field_or_with_relations_turned_o
     for settings in (replace(SETTINGS, log_fields=LogFields(client_address="")), replace(SETTINGS, graph_retention_days=0)):
         run = snapshot.run(settings, now=NOW, logs=store(access_rows(NOW)), db=db)
         assert run["access_log"] == {} and db.calls_touching(["svc"], NOW, 30, 50) == []
+
+
+# ── service graph：一直沒出事的系統也記得到 ──
+
+def test_the_run_also_records_who_calls_whom_from_the_service_graph(db):
+    """事故的一輪只在有告警時讀 service graph；快照每天讀一次，平常健康的系統也進得了 observed_calls。
+    VictoriaTraces（/api/dependencies）與 Tempo（存在指標資料源）兩種都走同一條路；查不動只是這次沒有，日誌的部分照跑。"""
+    fake = FakeGrafana(shift=timedelta(0))
+    fake.dependencies = [("web", "gw"), ("gw", "svc")]
+    grafana = Grafana("http://grafana.test", "t", transport=fake.transport, retries=0)
+    vt = replace(SETTINGS, traces_type="victoriatraces", traces_datasource_uid="vt-uid")
+    run = snapshot.run(vt, now=NOW, logs=store(rows(NOW)), db=db, grafana=grafana)
+    calls = {(c["caller"], c["callee"], c["source"]) for c in db.calls_touching(["gw"], NOW, vt.graph_retention_days, 50)}
+    assert calls == {("web", "gw", "service_graph"), ("gw", "svc", "service_graph")}
+    assert run["failed"] == {} and run["sampled"] == {"gw": 60, "svc": 30, "web": 30}
+    assert fake.dependency_requests[0].url.params["lookback"] == str(24 * 60 * 60_000)   # 時間窗 48 小時，查詢最長看一天
+
+    fake.service_graph = [("svc", "mq", 10, 0)]
+    tempo = replace(SETTINGS, traces_type="tempo", traces_datasource_uid="tempo-uid", service_graph_datasource_uid="vm-uid")
+    snapshot.run(tempo, now=NOW + timedelta(days=1), logs=store(rows(NOW)), db=db, grafana=grafana)
+    assert ("svc", "mq", "service_graph") in {(c["caller"], c["callee"], c["source"])
+                                              for c in db.calls_touching(["svc"], NOW + timedelta(days=1), 30, 50)}
+
+
+def test_service_graph_off_or_unreadable_does_not_touch_the_rest_of_the_run(db):
+    fake = FakeGrafana(shift=timedelta(0))
+    fake.dependencies = [("web", "gw")]
+    fake.fail = {"/api/datasources/proxy/uid/vt-uid"}
+    grafana = Grafana("http://grafana.test", "t", transport=fake.transport, retries=0)
+    vt = replace(SETTINGS, traces_type="victoriatraces", traces_datasource_uid="vt-uid")
+    run = snapshot.run(vt, now=NOW, logs=store(rows(NOW)), db=db, grafana=grafana)        # 查不動：只是這次沒有
+    assert db.calls_touching(["gw"], NOW, 30, 50) == [] and run["edges_written"] > 0 and run["failed"] == {}
+    fake.fail = set()
+    snapshot.run(replace(vt, graph_retention_days=0), now=NOW, logs=store(rows(NOW)), db=db, grafana=grafana)   # 關係整個關掉：不讀
+    snapshot.run(replace(SETTINGS, traces_datasource_uid=""), now=NOW, logs=store(rows(NOW)), db=db, grafana=grafana)   # 沒接 Trace
+    assert db.calls_touching(["gw"], NOW, 30, 50) == []

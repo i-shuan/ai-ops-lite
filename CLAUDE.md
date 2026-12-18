@@ -9,7 +9,7 @@
 這裡沒有管線引擎、沒有算子註冊、沒有偵測演算法；不要照舊平台的寫法加回來，除非使用者明確要求。
 
 唯一的背景工作是「Ontology 快照」：一個獨立排程定期從日誌抽出「看到過的結構」（服務住哪台主機、哪些服務共用同一種業務鍵、平常共用的比例），
-存進 aiops-lite 自己的資料庫，給事故當下決定要陪查哪些鄰居、算「平常」的基準。它只記事實與比例，不判斷異常、不觸發任何事（使用者決定，2026-12-18；規則見第 1 節「Ontology 快照的規則」）。
+存進 aiops-lite 自己的資料庫，給事故當下決定要陪查哪些鄰居、算「平常」的基準；順便讀一次 service graph 記進 `observed_calls`，讓一直沒出事的系統也在關係圖上（只記誰呼叫誰，跟一輪裡記的同一種邊、不拿來合併；使用者決定，2026-12-18）。它只記事實與比例，不判斷異常、不觸發任何事（使用者決定，2026-12-18；規則見第 1 節「Ontology 快照的規則」）。
 
 ---
 
@@ -104,7 +104,7 @@ tools/log_inventory.py（離線讀檔的入口：只 import src.ontology；src �
 | `src/outputs.py` | 註記以外的三個出口：事故 API、修復請求、知識庫（含佔位、不重送、重試；知識庫目前只有佔位） |
 | `src/db.py` | SQLAlchemy Core（SQLite／PostgreSQL），啟動自動建表與補欄位 |
 | `src/ontology.py` | Ontology 的純函式核心（從 `tools/log_inventory.py` 搬來）：剖析日誌行、判欄位角色、算欄位之間的包含比例、算 `hosted_on`／`shared_key` 邊與計分。不連線、不讀設定 |
-| `src/snapshot.py` | Ontology 快照的排程入口（K8s CronJob 跑 `python -m src.snapshot`）：經 `LogStore.services`／`LogStore.sample` 抽原文 → 候選鍵用 `LogStore.count_values` 到別的系統精確反查（同名欄位比值、其餘比訊息文字）→ 寫 `ontology_edges`／`ontology_runs`。查失敗的服務記進 `ontology_runs`，不讓整次失敗 |
+| `src/snapshot.py` | Ontology 快照的排程入口（K8s CronJob 跑 `python -m src.snapshot`）：經 `LogStore.services`／`LogStore.sample` 抽原文 → 候選鍵用 `LogStore.count_values` 到別的系統精確反查（同名欄位比值、其餘比訊息文字）→ 寫 `ontology_edges`／`ontology_runs`；另外讀一次最近一天的 service graph 寫 `observed_calls`（`source=service_graph`）。查失敗的服務記進 `ontology_runs`，不讓整次失敗 |
 | `tools/log_inventory.py` | 現場人工探勘用的讀檔入口（報告不含原始值），核心用 `src.ontology` |
 
 依賴方向不准反過來（例如 `grouping` import `grafana`）。目前沒有自動檢查，靠 code review。
