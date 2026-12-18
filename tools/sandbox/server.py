@@ -6,6 +6,7 @@
   POST   /api/files/<id>   改一份檔案的設定並重新剖析（本文是設定的 JSON）
   DELETE /api/files/<id>   拿掉一份檔案
   POST   /api/snapshot     照資料的日期每天跑一次 Ontology 快照，回結果
+  POST   /api/replay       事故重播：{services, started_at, now, llm}（時間是 UTC 的 ISO 字串）；llm 是 true 才問 LLM（要 --llm）
 
 只接受 Host 是 127.0.0.1／localhost 的請求（擋 DNS rebinding：別的網站不能借瀏覽器讀到上傳的日誌）；
 會改東西的請求帶了 Origin 就要是自己。
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -39,7 +41,15 @@ def file_settings(raw: Any) -> FileSettings:
         if value is not None and not (isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())):
             raise ValueError(f"{name} 要是「欄位: 文字」的物件")
     return FileSettings(service=str(raw.get("service") or "").strip(), format=fmt, tz=str(raw.get("tz") or "").strip(),
-                        renames=renames, constants=dict(raw.get("constants") or {}))
+                        renames=renames, constants=dict(raw.get("constants") or {}), split_level=raw.get("split_level") is not False)
+
+
+def utc(raw: Any, name: str) -> datetime:
+    try:
+        t = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    except ValueError as e:
+        raise ValueError(f"{name} 要寫成 2026-12-16 02:00:00 這種格式（UTC）") from e
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 def make_handler(sandbox: Sandbox) -> type[BaseHTTPRequestHandler]:
@@ -97,6 +107,13 @@ def make_handler(sandbox: Sandbox) -> type[BaseHTTPRequestHandler]:
                 else:
                     raise LookupError
                 self._json(200, sandbox.state())
+            elif self.command == "POST" and url.path == "/api/replay":
+                raw = json.loads(self._body() or b"{}")
+                services = raw.get("services") or []
+                if not (isinstance(services, list) and all(isinstance(s, str) for s in services)):
+                    raise ValueError("services 要是系統名稱的清單")
+                self._json(200, sandbox.replay(services, utc(raw.get("started_at"), "告警開始"), utc(raw.get("now"), "分析的時間點"),
+                                               use_llm=raw.get("llm") is True))
             elif self.command == "POST" and url.path == "/api/snapshot":
                 if not sandbox.days():
                     raise ValueError("還沒有可用的資料列：先上傳檔案，並確認時間與系統名稱剖析得出來")
@@ -122,10 +139,13 @@ def make_handler(sandbox: Sandbox) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def serve(port: int) -> None:
-    sandbox = Sandbox()
+def serve(port: int, llm: Any = None) -> None:
+    """llm：--llm 讀進來的 Settings（只用 llm 一段）；None = 事故重播不問 LLM。"""
+    sandbox = Sandbox(llm=llm)
     httpd = HTTPServer(("127.0.0.1", port), make_handler(sandbox))
     log.info("日誌沙盒：http://127.0.0.1:%d/（只在本機；資料在 %s，結束就刪）", port, sandbox.workdir)
+    view = sandbox.llm_view()
+    log.info("事故重播的 LLM：%s", f"按了「問 LLM」才送到 {view['host']}（{view['model']}）" if view else "沒有（啟動時加 --llm config.yaml 才能問）")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

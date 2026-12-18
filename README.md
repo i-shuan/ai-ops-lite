@@ -663,10 +663,13 @@ s11 的答案鍵 2026-11-28 改過（使用者決定）：原本只認 `MariaDb`
 
 現場導入用的兩個工具（開發工具，不進映像檔）：
 - `tools/log_inventory.py`：命令列讀日誌檔，出一份欄位與結構的報告（不含原始值）。
-- `tools/sandbox/`（日誌沙盒）：`python -m tools.sandbox`，開 `http://127.0.0.1:8765/`。上傳現場的日誌檔（JSON lines、IIS W3C、純文字），
-  先看剖析出的欄位（`service.name`、`host.name`、`host.ip`、`client.address`、時間）對不對，再照資料的日期每天跑一次 Ontology 快照，
-  看學到的主機、業務鍵、存取日誌關係與欄位缺口。用的是正式的 `src/logs.py`、`src/snapshot.py`，日誌查詢由 `tools/sandbox/logsql.py`
-  （跟測試的假 Grafana 同一份）回答；只綁本機、資料庫是暫存的 SQLite、不讀 `config.yaml`、除了日誌查詢以外的請求一律擋掉，不會送出任何東西。
+- `tools/sandbox/`（日誌沙盒）：`python -m tools.sandbox [--llm config.yaml]`，開 `http://127.0.0.1:8765/`。上傳現場的日誌檔（JSON lines、IIS W3C、純文字）：
+  - 頁籤一（Ontology 快照驗證）：先看剖析出的欄位（`service.name`、`log.level`、`host.name`、`host.ip`、`client.address`、時間）對不對，
+    再照資料的日期每天跑一次 Ontology 快照，看學到的主機、業務鍵、存取日誌關係與欄位缺口。
+  - 頁籤二（事故重播）：選幾個系統當成響了告警、給告警開始與分析的時間點，跑一次正式那一輪裡的收斂、收證據、分析，
+    看每一包證據、證據概況、送給 LLM 的完整內容與註記預覽。LLM 預設不問；啟動時給了 `--llm`（只用那份設定的 `llm` 一段）、畫面上勾了才送。
+  用的是正式的 `src/logs.py`、`src/snapshot.py`、`src/main.py`（`observe`、`evidence_for`、`_analyze`），日誌查詢由 `tools/sandbox/logsql.py`
+  （跟測試的假 Grafana 同一份）回答；只綁本機、資料庫是暫存的 SQLite、除了日誌查詢以外的請求一律擋掉，不寫註記、不送事故 API 與修復請求。
   結果接近但不等於現場：欄位是沙盒剖析的、只模擬 VictoriaLogs、沒有 Trace 與指標。設計與限制見 `docs/log-sandbox-design.md`。
 
 測試：`python -m pytest tests -q`；`TEST_DATABASE_URL=postgresql+psycopg://… python -m pytest tests -q` 在 PostgreSQL 上跑同一批。

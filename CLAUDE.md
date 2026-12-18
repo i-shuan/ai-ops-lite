@@ -107,7 +107,7 @@ tools/sandbox/（日誌沙盒：本機網頁，用 src 的 logs、snapshot、db 
 | `src/ontology.py` | Ontology 的純函式核心（從 `tools/log_inventory.py` 搬來）：剖析日誌行、判欄位角色、算欄位之間的包含比例、算 `hosted_on`／`shared_key` 邊與計分。不連線、不讀設定 |
 | `src/snapshot.py` | Ontology 快照的排程入口（K8s CronJob 跑 `python -m src.snapshot`）：經 `LogStore.services`／`LogStore.sample` 抽原文 → 候選鍵用 `LogStore.count_values` 到別的系統精確反查（同名欄位比值、其餘比訊息文字）→ 寫 `ontology_edges`／`ontology_runs`；另外讀一次最近一天的 service graph 寫 `observed_calls`（`source=service_graph`）。查失敗的服務記進 `ontology_runs`，不讓整次失敗 |
 | `tools/log_inventory.py` | 現場人工探勘用的讀檔入口（報告不含原始值），核心用 `src.ontology` |
-| `tools/sandbox/` | 日誌沙盒（`python -m tools.sandbox`）：上傳檔案 → 剖析成 VictoriaLogs 的資料列（`load.py`）→ 正式的 `VictoriaLogs` 類別經 `httpx.MockTransport` 問 `logsql.py` → 照資料的日期每天跑 `snapshot.run`（`core.py`）。只回日誌查詢、其他請求一律 400；只綁 127.0.0.1、檢查 Host／Origin；資料庫是暫存的 SQLite。**判斷邏輯不准寫在這裡**：要改快照的結果就改 `src/`，沙盒只負責剖析檔案與畫結果 |
+| `tools/sandbox/` | 日誌沙盒（`python -m tools.sandbox [--llm config.yaml]`）：上傳檔案 → 剖析成 VictoriaLogs 的資料列（`load.py`）→ 正式的 `VictoriaLogs` 類別經 `httpx.MockTransport` 問 `logsql.py`。頁籤一照資料的日期每天跑 `snapshot.run`；頁籤二照正式那一輪的順序叫 `main.observe` → `grouping.converge` → `main.evidence_for` → `main._analyze`，註記只用 `report.render` 排給人看（`core.py`）。只回日誌查詢、其他請求一律 400；LLM 只在給了 `--llm`、畫面上勾了才問；只綁 127.0.0.1、檢查 Host／Origin；資料庫是暫存的 SQLite。**判斷邏輯不准寫在這裡**：要改結果就改 `src/`，沙盒只負責剖析檔案與畫結果；`main.py` 那一輪的步驟改了，沙盒要跟著改（`tests/test_sandbox.py` 會壞） |
 
 依賴方向不准反過來（例如 `grouping` import `grafana`）。目前沒有自動檢查，靠 code review。
 

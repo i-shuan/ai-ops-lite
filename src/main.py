@@ -264,13 +264,22 @@ def _wait_out(inc: grouping.Incident, now: datetime) -> None:
     log.debug("事故 %s 的 LLM 分析退避中，%s 之前不再試", inc.uid, inc.llm_next_try.isoformat())
 
 
-def _analyze(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
-             now: datetime, llm_transport: httpx.BaseTransport | None, can_analyze: bool, errors: list[str]) -> None:
-    """收證據、記下看到的關係、問 LLM、更新事故上的分析結果與退避狀態。graph_edges 是這張事故時間窗裡 service graph 的數字。"""
-    evidence = gather.collect_evidence(
+def evidence_for(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
+                 now: datetime) -> dict[str, Any]:
+    """這張事故的一包證據（學到的關係 + 照設定建的日誌與 Trace 來源）。分析用它；日誌沙盒（tools/sandbox）也用它，看到的跟分析的是同一包。"""
+    return gather.collect_evidence(
         inc, relations_for(settings, db, inc, graph_edges, now), grafana, logs=log_store(settings, grafana),
         traces=trace_store(settings, grafana), id_fields=list(settings.id_fields), now=now, limits=settings.evidence,
         metrics=settings.metrics)
+
+
+def _analyze(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
+             now: datetime, llm_transport: httpx.BaseTransport | None, can_analyze: bool, errors: list[str],
+             evidence: dict[str, Any] | None = None) -> None:
+    """收證據、記下看到的關係、問 LLM、更新事故上的分析結果與退避狀態。graph_edges 是這張事故時間窗裡 service graph 的數字。
+    evidence 已經收好就直接用（日誌沙盒先收來給人看，再交給這裡）；沒給就照 evidence_for 收。"""
+    if evidence is None:
+        evidence = evidence_for(settings, db, grafana, inc, graph_edges, now)
     if settings.graph_retention_days:
         # 這次的證據裡看到的關係記下來，之後的事故用得到：呼叫鏈裡誰呼叫誰；錯誤日誌裡提到了哪個已知的系統
         for pairs, source, messaging in (
