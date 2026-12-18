@@ -169,7 +169,7 @@ def test_a_log_answer_that_is_not_json_lines_is_reported():
 
 
 def test_fake_logs_answer_like_the_real_one():
-    """假的 Grafana 用 tests/logsql.py 篩資料。這裡拿同一批資料、錄製時送過的每一條查詢去問它，答案要跟真的 VictoriaLogs 一樣
+    """假的 Grafana 用 tools/sandbox/logsql.py 篩資料。這裡拿同一批資料、錄製時送過的每一條查詢去問它，答案要跟真的 VictoriaLogs 一樣
     （stats by 的列順序 VictoriaLogs 不保證，所以那一種不比順序；sort … partition by 不保證分組之間的先後，
     所以依分組比，同一組裡的順序照樣要一樣。2026-12-18 錄 sample 時看到真的 VictoriaLogs 分組順序跟整體時間順序不同）。"""
     recorded_logs = victoria("logs")["exchanges"]

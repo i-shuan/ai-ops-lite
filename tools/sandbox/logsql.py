@@ -1,4 +1,4 @@
-"""測試用：只懂 src/grafana.py 會送出的那幾種 LogsQL 的小型解譯器，讓假的 Grafana 能照查詢條件真的去篩資料。
+"""只懂 src/logs.py 會送出的那幾種 LogsQL 的小型解譯器：測試的假 Grafana 與日誌沙盒（tools/sandbox）都用它照查詢條件真的去篩資料。
 
 它不是 VictoriaLogs 的替代品。看不懂的語法一律丟 LogsQLError（假的 Grafana 會回 400），所以程式要是開始送新的語法，
 測試會直接壞掉，而不是默默回一個看起來合理的結果。它跟真的 VictoriaLogs 有沒有一樣，由 tests/test_grafana.py 的

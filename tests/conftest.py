@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 FIXTURES = Path(__file__).parent / "fixtures" / "grafana13"
 
-from tests import logsql  # noqa: E402
+from tools.sandbox import logsql  # noqa: E402
 from src import evidence as gather
 from src import rca, report
 
@@ -106,7 +106,7 @@ class FakeGrafana:
     """假的 Grafana：VictoriaLogs／Jaeger（VictoriaTraces）／Prometheus 相容資料源的代理，加上註記。
     Elasticsearch（_msearch）與 Tempo（資料源 uid 以 tempo 開頭）則是照錄下來的真實回應原樣回話。
 
-    日誌：self.logs 是 VictoriaLogs 會回的那種列；查詢交給 tests/logsql.py 照條件真的去篩（看不懂的語法回 400）。
+    日誌：self.logs 是 VictoriaLogs 會回的那種列；查詢交給 tools/sandbox/logsql.py 照條件真的去篩（看不懂的語法回 400）。
     Trace：self.traces 是 {trace id: Jaeger 格式的 Trace}；搜尋照 service 與 error 標籤挑。
     預設的資料都是從真的元件錄下來的（tests/fixtures/grafana13/victoria_*.json）。"""
 

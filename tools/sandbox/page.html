@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>aiops-lite 日誌沙盒</title>
+<style>
+  :root { --fg:#1f2328; --muted:#656d76; --line:#d0d7de; --bg:#fff; --soft:#f6f8fa; --warn:#9a6700; --warnbg:#fff8c5; --bad:#cf222e; --ok:#1a7f37; --accent:#3F5BA9; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 "Segoe UI","Microsoft JhengHei",system-ui,sans-serif; color:var(--fg); background:var(--bg); }
+  header { padding:14px 24px; border-bottom:1px solid var(--line); display:flex; gap:24px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .note { color:var(--muted); font-size:13px; }
+  nav { display:flex; gap:4px; padding:0 24px; border-bottom:1px solid var(--line); }
+  nav button { border:0; background:none; padding:10px 14px; font:inherit; cursor:pointer; border-bottom:2px solid transparent; color:var(--muted); }
+  nav button.on { color:var(--fg); border-bottom-color:var(--accent); font-weight:600; }
+  main { padding:16px 24px 48px; max-width:1400px; }
+  h2 { font-size:16px; margin:24px 0 8px; }
+  h3 { font-size:14px; margin:16px 0 6px; }
+  .box { border:1px solid var(--line); border-radius:6px; padding:12px 14px; margin:10px 0; background:var(--bg); }
+  .drop { border:2px dashed var(--line); border-radius:6px; padding:18px; text-align:center; color:var(--muted); }
+  .drop.over { border-color:var(--accent); background:var(--soft); }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { border-bottom:1px solid var(--line); padding:4px 8px; text-align:left; vertical-align:top; }
+  th { background:var(--soft); font-weight:600; white-space:nowrap; }
+  td.msg { font-family:Consolas,monospace; font-size:12px; max-width:520px; white-space:pre-wrap; word-break:break-all; }
+  .miss { color:var(--bad); }
+  .muted { color:var(--muted); }
+  .warn { background:var(--warnbg); color:var(--warn); border-radius:4px; padding:6px 10px; margin:6px 0; }
+  .err { color:var(--bad); white-space:pre-wrap; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; }
+  label { display:flex; flex-direction:column; gap:2px; font-size:12px; color:var(--muted); }
+  input, select, textarea { font:inherit; font-size:13px; padding:4px 6px; border:1px solid var(--line); border-radius:4px; color:var(--fg); }
+  textarea { font-family:Consolas,monospace; font-size:12px; min-width:260px; min-height:54px; }
+  button.act { font:inherit; padding:5px 12px; border:1px solid var(--line); border-radius:6px; background:var(--soft); cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .pill { display:inline-block; padding:0 6px; border-radius:10px; font-size:12px; background:var(--soft); border:1px solid var(--line); }
+  .legend span { margin-right:14px; font-size:12px; white-space:nowrap; }
+  .legend i { display:inline-block; width:22px; height:0; border-top:3px solid; vertical-align:middle; margin-right:4px; }
+  svg text { font-size:12px; fill:var(--fg); }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>aiops-lite 日誌沙盒</h1>
+  <span class="note">只在本機、跟正式環境完全隔開：不讀 config.yaml、資料庫是暫存的、不寫註記、不送出任何東西。關掉程式資料就刪。</span>
+</header>
+<nav>
+  <button class="on" data-tab="onto">① Ontology 快照驗證</button>
+  <button data-tab="incident">② 事故分析（還沒做）</button>
+</nav>
+<main>
+<section id="tab-onto">
+  <div class="warn">結果<b>接近但不等於</b>現場：欄位是沙盒剖析的（不是現場 fluent-bit 收的）、只模擬 VictoriaLogs、沒有 Trace 與指標（service graph、呼叫鏈那幾種邊這裡不會出現）。
+    先看下面每份檔案「剖析出的欄位」對不對，再看快照：分得出是<b>欄位沒切對</b>還是 <b>Ontology 沒學對</b>。</div>
+
+  <h2>1. 上傳日誌檔</h2>
+  <div class="drop" id="drop">把檔案拖到這裡，或 <input type="file" id="picker" multiple>
+    <div class="muted">JSON lines、IIS W3C、純文字（多行的例外會併成一筆）。上傳前可先填：</div>
+    <div class="row" style="justify-content:center;margin-top:8px">
+      <label>系統名稱（檔案裡沒有 service.name 時）<input id="new-service" placeholder="例如 lot-gw"></label>
+      <label>主機名稱 host.name（選填）<input id="new-host" placeholder="例如 app-02"></label>
+      <label>主機 IP host.ip（選填）<input id="new-ip" placeholder="例如 10.0.0.2"></label>
+    </div>
+  </div>
+  <div id="files"></div>
+
+  <h2>2. 各系統的欄位涵蓋</h2>
+  <div id="coverage" class="muted">還沒有資料</div>
+
+  <h2>3. 跑快照</h2>
+  <div class="row">
+    <button class="act primary" id="run" disabled>照資料的日期每天跑一次快照</button>
+    <span class="muted" id="days"></span>
+  </div>
+  <div id="result"></div>
+</section>
+
+<section id="tab-incident" class="hidden">
+  <div class="box muted">事故分析沙盒（選告警系統與時間窗 → 預覽證據包，LLM 預設關閉）排在下一步，設計見 docs/log-sandbox-design.md 第 5 節。</div>
+</section>
+</main>
+
+<script>
+const STANDARD = ["service.name", "host.name", "host.ip", "client.address"];
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let state = { uploads: [] };
+
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll("main > section").forEach((s) => s.classList.toggle("hidden", s.id !== "tab-" + b.dataset.tab));
+});
+
+async function call(method, url, body, headers = {}) {
+  const res = await fetch(url, { method, body, headers });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function pairs(text) {   // 「a=b」一行一個 → {a: b}
+  const out = {};
+  for (const line of text.split(/\n/)) {
+    const i = line.indexOf("=");
+    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+const lines = (obj) => Object.entries(obj || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+
+async function upload(files) {
+  const constants = {};
+  if ($("#new-host").value.trim()) constants["host.name"] = $("#new-host").value.trim();
+  if ($("#new-ip").value.trim()) constants["host.ip"] = $("#new-ip").value.trim();
+  const settings = JSON.stringify({ service: $("#new-service").value.trim(), constants });
+  for (const f of files) {
+    try {
+      state = await call("PUT", "/api/files?name=" + encodeURIComponent(f.name) + "&settings=" + encodeURIComponent(settings), f);
+    } catch (e) { alert(`${f.name}：${e.message}`); }
+  }
+  render();
+}
+
+$("#picker").onchange = (e) => { upload([...e.target.files]); e.target.value = ""; };
+const drop = $("#drop");
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); upload([...e.dataTransfer.files]); };
+
+function fileCard(u) {
+  const s = u.settings;
+  const cov = STANDARD.map((k) => `<span class="pill ${u.coverage[k] ? "" : "miss"}">${k} ${u.coverage[k]}/${u.rows}</span>`).join(" ");
+  const warns = [];
+  if (u.problem) warns.push(u.problem);
+  if (u.no_time) warns.push(`${u.no_time} 筆剖析不出時間，沒收（VictoriaLogs 會改用收到的時間，那個時間跟事件無關）`);
+  if (u.no_service) warns.push(`${u.no_service} 筆沒有系統名稱，沒收：檔案裡沒有 service.name，請在下面填「系統名稱」`);
+  const head = ["_time", ...STANDARD, "_msg"];   // _time 一律是 UTC（VictoriaLogs 存的就是 UTC）
+  const preview = u.preview.map((r) => "<tr>" + head.map((k) => k === "_msg" ? `<td class="msg">${esc(r[k])}</td>`
+      : `<td class="${r[k] ? "" : "miss"}">${esc(r[k] ?? "（沒有）")}</td>`).join("") + "</tr>").join("");
+  const others = u.fields.filter((f) => !STANDARD.includes(f));
+  return `<div class="box" data-id="${u.id}">
+    <div class="row" style="justify-content:space-between"><div><b>${esc(u.filename)}</b>
+      <span class="muted">${esc(u.format)}・${esc(u.encoding)}・時區 ${esc(u.tz)}・剖析 ${u.records} 筆、收 ${u.rows} 筆・${esc(u.first.slice(0, 19))} ～ ${esc(u.last.slice(0, 19))} UTC</span></div>
+      <button class="act" data-del="${u.id}">拿掉</button></div>
+    ${warns.map((w) => `<div class="warn">${esc(w)}</div>`).join("")}
+    <div style="margin:6px 0">${cov}</div>
+    <h3>剖析出的欄位（前 ${u.preview.length} 筆）</h3>
+    <table><tr>${head.map((k) => `<th>${k === "_time" ? "_time（UTC）" : k}</th>`).join("")}</tr>${preview}</table>
+    <div class="muted" style="margin-top:4px">其他欄位：${others.length ? others.map(esc).join("、") : "（沒有）"}</div>
+    <details style="margin-top:8px"><summary>剖析設定（跟現場收集端的設定對齊；改了按「重新剖析」）</summary>
+      <div class="row" style="margin-top:6px">
+        <label>系統名稱<input data-k="service" value="${esc(s.service)}"></label>
+        <label>格式<select data-k="format">${["auto", "jsonl", "w3c", "text"].map((f) => `<option ${f === s.format ? "selected" : ""}>${f}</option>`).join("")}</select></label>
+        <label>沒寫時區的時間當成<input data-k="tz" value="${esc(s.tz || u.tz)}" size="7"></label>
+        <label>欄位改名（原名=新名，一行一個）<textarea data-k="renames">${esc(lines(u.renames))}</textarea></label>
+        <label>每筆都補上（檔案裡有的不蓋）<textarea data-k="constants">${esc(lines(s.constants))}</textarea></label>
+        <button class="act" data-save="${u.id}">重新剖析</button>
+      </div></details>
+  </div>`;
+}
+
+function render() {   // 檔案或設定一改就呼叫：上一次的快照結果已經不是這批資料的，收掉
+  if ($("#result").innerHTML.trim()) $("#result").innerHTML = '<p class="muted">檔案或剖析設定改過了，上一次的快照結果已收掉：按上面的按鈕重跑。</p>';
+  $("#files").innerHTML = state.uploads.map(fileCard).join("");
+  document.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => { state = await call("DELETE", "/api/files/" + b.dataset.del); render(); });
+  document.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
+    const box = b.closest(".box"), get = (k) => box.querySelector(`[data-k="${k}"]`).value;
+    const body = { service: get("service"), format: get("format"), tz: get("tz"), renames: pairs(get("renames")), constants: pairs(get("constants")) };
+    try { state = await call("POST", "/api/files/" + b.dataset.save, JSON.stringify(body), { "Content-Type": "application/json" }); render(); }
+    catch (e) { alert(e.message); }
+  });
+  const svc = state.services || [];
+  $("#coverage").innerHTML = svc.length ? `<table><tr><th>系統</th><th>筆數</th><th>哪幾天（UTC）</th><th>host.name</th><th>host.ip</th><th>client.address</th><th>欄位缺口</th></tr>` +
+    svc.map((s) => {
+      const gaps = [];
+      if (!s["host.name"]) gaps.push("沒有 host.name：學不到它住哪台主機（hosted_on）");
+      else if (!s["host.ip"]) gaps.push("沒有 host.ip：別的系統的存取日誌對不回它");
+      if (!s["client.address"]) gaps.push("沒有 client.address：它的存取日誌對不出呼叫端（不是存取日誌就正常）");
+      return `<tr><td>${esc(s.service)}</td><td>${s.rows}</td><td>${s.days.join("、")}</td>` +
+        ["host.name", "host.ip", "client.address"].map((k) => `<td class="${s[k] ? "" : "miss"}">${s[k]}</td>`).join("") +
+        `<td>${gaps.map(esc).join("<br>") || "—"}</td></tr>`;
+    }).join("") + "</table>" : "還沒有資料";
+  $("#run").disabled = !(state.days || []).length;
+  $("#days").textContent = (state.days || []).length ? `資料涵蓋 ${state.days.length} 天（UTC 日期）：${state.days.join("、")}；每天一次，now ＝那天結束` : "";
+}
+
+const COLORS = { service_graph: "#5794F2", trace: "#73BF69", access_log: "#B877D9", log: "#FF9830", shared_key: "#F2CC0C", hosted_on: "#8E8E8E" };
+const LABELS = { access_log: "存取日誌（呼叫）", shared_key: "共用業務鍵（方向不明）", hosted_on: "住在這台主機" };
+
+function graph(lines) {
+  const ids = [...new Set(lines.flatMap((l) => [l.source, l.target]))];
+  const svcs = ids.filter((i) => i.startsWith("svc:")).sort(), hosts = ids.filter((i) => i.startsWith("host:")).sort();
+  const W = 900, H = Math.max(420, 140 + svcs.length * 28), cx = W / 2, cy = H / 2, R = Math.min(cy - 90, 260);
+  const pos = {};
+  svcs.forEach((id, i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / svcs.length; pos[id] = [cx + R * Math.cos(a), cy + R * Math.sin(a), a]; });
+  hosts.forEach((id, i) => {   // 主機放在它的第一個系統外側、往旁邊偏一點，不壓到系統的名字
+    const owner = lines.find((l) => l.target === id)?.source;
+    const a = owner && pos[owner] ? pos[owner][2] + 0.45 : (2 * Math.PI * i) / hosts.length;
+    pos[id] = [cx + (R + 60) * Math.cos(a), cy + (R + 60) * Math.sin(a), a];
+  });
+  const edge = (l) => {
+    const [x1, y1] = pos[l.source], [x2, y2] = pos[l.target];
+    const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy) || 1, pad = 14;
+    const a = [x1 + dx / d * pad, y1 + dy / d * pad], b = [x2 - dx / d * pad, y2 - dy / d * pad];
+    return `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${l.color}" stroke-width="${l.call ? 3 : 2}"
+      ${l.dashed ? 'stroke-dasharray="6 4"' : ""} ${l.call ? `marker-end="url(#arr)"${l.both ? ' marker-start="url(#arr)"' : ""}` : ""}>
+      <title>${esc(l.label + "\n" + l.details.join("\n"))}</title></line>`;
+  };
+  const node = (id) => {
+    const [x, y, a] = pos[id], host = id.startsWith("host:"), name = id.slice(id.indexOf(":") + 1);
+    const c = Math.cos(a), s = Math.sin(a), d = host ? 12 : 18;   // 名字往圓的外側放
+    const anchor = c > 0.3 ? "start" : c < -0.3 ? "end" : "middle";
+    return `<circle cx="${x}" cy="${y}" r="${host ? 7 : 11}" fill="${host ? "#8E8E8E" : "#3F5BA9"}"><title>${esc(name)}</title></circle>
+      <text x="${x + c * d}" y="${y + s * d + 4}" text-anchor="${anchor}" ${host ? 'fill="#656d76"' : ""}>${esc(name)}</text>`;
+  };
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;border:1px solid var(--line);border-radius:6px">
+    <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#656d76"/></marker></defs>
+    ${lines.map(edge).join("")}${ids.map(node).join("")}</svg>
+    <div class="legend">${Object.entries(LABELS).map(([k, v]) => `<span><i style="border-color:${COLORS[k]}"></i>${v}</span>`).join("")}
+      <span><i style="border-top-style:dashed;border-color:#656d76"></i>虛線＝全部都還是候選（只在一次排程看過）</span><span>滑鼠停在線上看細節</span></div>`;
+}
+
+$("#run").onclick = async () => {
+  $("#run").disabled = true;
+  $("#result").innerHTML = '<p class="muted">跑快照中…</p>';
+  try {
+    const r = await call("POST", "/api/snapshot");
+    const runs = r.runs.map((x) => `<tr><td>${esc(x.window)}</td><td>${Object.entries(x.sampled).map(([k, v]) => `${esc(k)} ${v}`).join("、") || "—"}</td>
+      <td>${x.silent.map(esc).join("、") || "—"}</td><td>${Object.keys(x.failed).map(esc).join("、") || "—"}</td><td>${x.edges_written}</td>
+      <td>${Object.entries(x.access_log).map(([k, v]) => `${esc(k)}：對到 ${v.matched}、自己 ${v.self}、多個系統 ${v.ambiguous}、對不到 ${v.no_owner}`).join("<br>") || "—"}</td></tr>`).join("");
+    const cands = r.candidates.map((c) => `<tr><td>${esc(c.service)}</td><td>${esc(c.where)}</td><td><code>${esc(c.pattern)}</code></td><td>${c.values}</td>
+      <td class="msg">${c.examples.map(esc).join("、")}</td><td>${esc(c.day)}</td></tr>`).join("");
+    const edges = r.edges.map((e) => `<tr><td>${esc(e.label)}</td><td>${esc(e.a)}</td><td>${esc(e.b)}</td><td>${esc(e.said)}</td><td style="white-space:nowrap">${esc(e.state)}</td></tr>`).join("");
+    $("#result").innerHTML = `
+      <h3>每次排程（${r.runs.length} 次）</h3>
+      <table><tr><th>時間窗</th><th>每個系統抽了幾筆</th><th>靜默</th><th>查失敗</th><th>寫了幾條邊</th><th>存取日誌的來源位址</th></tr>${runs}</table>
+      <h3>學到的關係（${r.edges.length} 條）</h3>
+      ${r.lines.length ? graph(r.lines) : '<p class="muted">一條都沒有</p>'}
+      <table style="margin-top:10px"><tr><th>種類</th><th>一端</th><th>另一端</th><th>說明</th><th>狀況</th></tr>${edges}</table>
+      <h3>候選業務鍵（${r.candidates.length} 個）</h3>
+      <p class="muted">每個系統挑出的「像業務鍵」的欄位，快照拿它到別的系統反查。例子的值只顯示在這裡，正式的快照算完比例就丟、不落地。</p>
+      <table><tr><th>系統</th><th>在哪裡</th><th>值的樣式</th><th>值的種類數</th><th>例子</th><th>哪一天挑出</th></tr>${cands}</table>`;
+  } catch (e) {
+    $("#result").innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
+  $("#run").disabled = false;
+};
+
+call("GET", "/api/state").then((s) => { state = s; render(); });
+</script>
+</body>
+</html>
