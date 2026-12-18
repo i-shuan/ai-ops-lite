@@ -8,6 +8,9 @@
 原本的 aiops-platform（管線加可插拔算子、自帶偵測器、自己的 Grafana 與 Alertmanager chart）已經移除，要找請看 Git 歷史。
 這裡沒有管線引擎、沒有算子註冊、沒有偵測演算法；不要照舊平台的寫法加回來，除非使用者明確要求。
 
+唯一的背景工作是「Ontology 快照」：一個獨立排程定期從日誌抽出「看到過的結構」（服務住哪台主機、哪些服務共用同一種業務鍵、平常共用的比例），
+存進 aiops-lite 自己的資料庫，給事故當下決定要陪查哪些鄰居、算「平常」的基準。它只記事實與比例，不判斷異常、不觸發任何事（使用者決定，2026-12-18；規則見第 1 節「Ontology 快照的規則」）。
+
 ---
 
 ## 1. 不可違背的界線
@@ -20,11 +23,11 @@
 | **自動修復只認規則上的標籤** | 跑哪個修復流程只由告警規則上的 `aiops_remediation` 標籤決定（人事先寫好的）。**LLM 的推論不准觸發、也不准選擇修復流程**；只對還在響的告警、還沒結案的事故送；同一張事故、同一條告警、同一個流程只送一次；預設關閉。這幾條不准放寬 |
 | **沒有下游就佔位，不准假裝送了** | 出口沒設網址（或修復沒有 enabled）：不送，只把本來會送的內容記進 `deliveries` 表，註記上寫「佔位，沒有送出」。送出去的格式是這個專案自己定的，沒有跟真的系統對過之前，文件不准寫成已經整合 |
 | **LLM 的結論不准看起來像定論** | 註記第 2 行固定標 `[LLM 推論]` 或 `[未經分析]`；依據等級由程式判、不准往上調；LLM 不准產生網址、不准觸發或選擇修復。細則見下面「LLM 結論的規則」 |
-| **系統關係只准從看到的資料來** | 沒有手寫的 `edges`（使用者決定移除，2026-11-27）。關係只有三個來源：Trace 資料庫自己的 service graph（Tempo 的指標或 VictoriaTraces 的相依關係）、事故的呼叫鏈、錯誤日誌裡原樣提到的已知系統名稱（`src/graph.py`，存在 `observed_calls` 表並標來源）。不准從「常常一起告警」或時間接近去推關係。**合併事故的條件不准放寬**：兩個系統都在告警，而且這段時間它們之間有失敗的呼叫（那一段自己失敗才算）或一方的錯誤日誌指名另一方；只是平常有呼叫路徑不併。關係不算直接證據：只靠它被點名的系統，依據等級是推測 |
+| **系統關係只准從看到的資料來** | 沒有手寫的 `edges`（使用者決定移除，2026-11-27）。關係只有六個來源（使用者決定從三個擴成六個，2026-12-18）：<br>• 存在 `observed_calls`（`src/graph.py`，標來源）：Trace 資料庫自己的 service graph（Tempo 的指標或 VictoriaTraces 的相依關係）、事故的呼叫鏈、錯誤日誌裡原樣提到的已知系統名稱、**存取日誌記錄的來源主機**（`access_log`：B 的存取日誌寫著請求來自 A 所在的主機，才算 A 呼叫 B）<br>• 存在 `ontology_edges`（Ontology 快照）：**`hosted_on`**（同一筆日誌同時有服務名稱與主機名稱）、**`shared_key`**（兩個服務的日誌共用同一種業務鍵的值；方向不明）<br>不准從「常常一起告警」或時間接近去推關係，也不准跨主機比時間先後去判方向。**合併事故的條件不准放寬**：兩個系統都在告警，而且這段時間它們之間有失敗的呼叫（那一段自己失敗才算）或一方的錯誤日誌指名另一方；只是平常有呼叫路徑不併；**`hosted_on`、`shared_key` 永遠不拿來合併**（`grouping.failing_links` 不收這兩種）。關係不算直接證據：只靠它被點名的系統，依據等級是推測；`hosted_on`、`shared_key` 一律是推測 |
 | **資料源的缺口不在程式裡補** | 沒日誌、欄位對不上、時間戳錯，照實寫進證據的補充說明與文件的「已知限制」。格式差異只能用 `config.yaml` 的欄位對照吸收，不准寫業務特判 |
 | **設定只有一份 `config.yaml`** | 唯一的環境變數是 `AIOPS_CONFIG_FILE`。鍵名打錯、型別不對、必填沒填，啟動時直接報錯 |
 | **機密不進 Git** | Token、密碼只放 `config.yaml`／`secrets.values.yaml`（已被 `.gitignore` 排除）；Helm 用 Secret 掛載 |
-| **單副本** | 一個 aiops-lite 對一個 Grafana，只跑 1 個副本（單一工作執行緒，debounce 狀態在記憶體） |
+| **單副本** | 一個 aiops-lite 對一個 Grafana，只跑 1 個副本（單一工作執行緒，debounce 狀態在記憶體）。Ontology 快照是**另一個 K8s CronJob**（同一個映像檔、同一份 `config.yaml`，只用 Grafana Token 與資料庫），不准塞進服務的工作執行緒；兩邊共用資料庫，所以部署時只能用 PostgreSQL，SQLite 只限本機開發（使用者決定，2026-12-18） |
 | **不動公司的 Grafana 本體** | 只在它的介面或 API 上設 Contact Point、通知路由、資料源、儀表板；不改映像檔。外掛只有一個例外：日誌用 VictoriaLogs 時，它的資料源外掛（`victoriametrics-logs-datasource`）要請 Grafana 管理員裝；用 Elasticsearch、Tempo 不用裝任何外掛 |
 
 
@@ -42,12 +45,24 @@
 7. **LLM 不通時不硬猜**（連不上、格式不對、整份不採用）：第 2 行寫 `[未經分析]` 加原因與什麼時候再試，底下直接列程式收集到的證據（原文與筆數，最多 5 行）。這幾行沒有經過模型，不准標成 `[LLM 推論]`，也不准加排名或判斷的字眼。
 8. **建議**：每一條原因後面的「→ 建議：…」是模型寫給值班人員看的文字，只有經過模型分析時才有。**程式不准照著它做任何事**，也不准拿它觸發或選擇修復流程；建議裡夾了證據裡找不到的識別碼，只清掉那一步的建議。
 
+### Ontology 快照的規則
+
+使用者決定，2026-12-18；要改先問。
+
+1. **只記看到的結構，不存原始值**：`ontology_edges` 存邊的種類、兩端、`detail`（欄位名稱、值的長相如 `AA999A`、包含比例）、`first_seen`、`last_seen`、`runs_seen`、`runs_both_active`；`ontology_runs` 存每次排程的時間窗、每個服務抽了幾筆、哪些服務查失敗。業務鍵的原始值算完比例就丟，不落地。`calls`／`mentions` 類的邊照舊寫 `observed_calls`，不另存一份。
+2. **存在 aiops-lite 自己的資料庫**：不寫 Elasticsearch 或任何外部儲存（寫入要另一個有寫入權的帳號，等於多一把 Token）。人看報告發現切錯（例如一個網址前綴混了兩個系統），回頭改收日誌那一層，**不准手改快照、不准加覆寫表**。
+3. **兩種數字分開**：抽幾筆、看多長的時間窗是**成本上限**，放 `config.yaml`，涵蓋了多少照實寫進 `ontology_runs`；「多像才算」的**判斷門檻**照第 99 節第 3 把尺不准新增。`log_inventory` 判角色的比例（`ONE_SHOT_SHARE` 等）是既有的判斷門檻，標「未驗證泛化」，上線前要拿真的現場日誌跑報告、人工對過一輪。
+4. **雜訊與過期靠事實淘汰，不刪資料**：只在一次排程看過的邊是「候選」，不同天的兩次排程都看到才算確立；一個服務在某次排程完全沒日誌就標「靜默」，它的邊凍結、不扣分；只在兩端都有日誌的排程才計分（`runs_seen / runs_both_active`）。事故當下照這個比例與 `last_seen` 排序，再用 `graph.prune` 的上限裁切，不加「低於多少就不用」的門檻。
+5. **出事當下只查快照裡的鄰居**：快照決定要陪查哪些服務與主機，即時查詢只對它們發；`shared_key` 的業務鍵只拿到 `shared_key` 鄰居去反查，不全文掃所有服務。
+6. **缺席分三種，不准混**：找到／下游這段時間有日誌但沒有這個鍵（缺席，附「平常的包含比例」，依據等級最多間接）／下游這段時間整個沒日誌（資料缺口，寫進 `notes`，不算證據）。要先確認下游同一段時間有別的日誌進來，才算缺席。
+7. **沒有快照不擋事故**：快照不存在就寫進 `notes`，該輪照常跑，只是少了鄰居與基準；有快照時證據附上它是哪一次排程抽的，程式不判斷「太舊」。
+
 ---
 
 ## 2. 檔案與依賴方向
 
 ```
-grouping、promql、times（不依賴任何模組）
+grouping、promql、times、ontology（不依賴任何模組；ontology 只用標準函式庫）
    ▲
 report、db、grafana、outputs
    ▲
@@ -62,6 +77,9 @@ config（讀設定；用到上面各模組的選項型別）
 main（一輪的流程：照設定建來源物件、學系統關係、叫 rca、寫註記、叫 outputs）
    ▲
 server（HTTP 服務與排程；流程只呼叫 main 的那一輪，另外直接用 db 落地 Webhook、用 grafana 解析它）
+
+snapshot（Ontology 快照的排程入口，跟 main 同一層：照設定建日誌來源、叫 ontology 算、寫 db；server 與 main 都不 import 它）
+tools/log_inventory.py（離線讀檔的入口：只 import src.ontology；src 不准 import tools）
 ```
 
 | 檔案 | 職責 |
@@ -85,6 +103,9 @@ server（HTTP 服務與排程；流程只呼叫 main 的那一輪，另外直接
 | `src/report.py` | 註記上每一行的寫法都在這裡（純函式）：因果鏈與別的解釋的寫法（每一條後面接它的建議）、等級的字樣、LLM 不通時的說明與證據列表、整份註記的組裝；證據概況（`overview`、`overview_text`、`overview_brief`：手上有什麼、缺什麼與原因）。事故上結構化的分析結果（`chain`、`failure_kind`、`facts`、`evidence_brief`）→ 文字只在 `notes()`；別的模組要用分析結果就讀結構化的欄位，**不准反過來拆註記的文字** |
 | `src/outputs.py` | 註記以外的三個出口：事故 API、修復請求、知識庫（含佔位、不重送、重試；知識庫目前只有佔位） |
 | `src/db.py` | SQLAlchemy Core（SQLite／PostgreSQL），啟動自動建表與補欄位 |
+| `src/ontology.py` | Ontology 的純函式核心（從 `tools/log_inventory.py` 搬來）：剖析日誌行、判欄位角色、算欄位之間的包含比例、算 `hosted_on`／`shared_key` 邊與計分。不連線、不讀設定 |
+| `src/snapshot.py` | Ontology 快照的排程入口（K8s CronJob 跑 `python -m src.snapshot`）：經 `LogStore.sample` 抽原文 → 候選鍵用 `search_timeline` 跨服務精確比對 → 寫 `ontology_edges`／`ontology_runs`。查失敗的服務記進 `ontology_runs`，不讓整次失敗 |
+| `tools/log_inventory.py` | 現場人工探勘用的讀檔入口（報告不含原始值），核心用 `src.ontology` |
 
 依賴方向不准反過來（例如 `grouping` import `grafana`）。目前沒有自動檢查，靠 code review。
 
@@ -100,6 +121,8 @@ server（HTTP 服務與排程；流程只呼叫 main 的那一輪，另外直接
  * **要加新的設定項？** `src/config.py` 的 `Settings` 加欄位、`FIELDS` 加一列（型別與範圍）；清單或彼此有關的檢查才寫進 `from_dict`，同步更新 `config.example.yaml`、`README.md` 第 10 節、Helm `values.yaml`。
  * **要算時間窗或組 PromQL？** 用 `src/promql.py`（`Window`、`increase`／`quantile`／`mean`、`round4`、`ratio`），不要在各模組各寫一份。
  * **要加新的證據來源？** 對 Grafana 的呼叫寫在 `src/grafana.py`，收集寫在 `src/evidence/collect.py`、純粹的整理寫在 `logprep.py`／`traceprep.py`；撈不到要寫進 `evidence["notes"]`，不准讓整輪失敗。
+ * **要讓 Ontology 多認一種結構（新的邊種類）？** 先問使用者：每多一種邊就是多一種關係來源，要改第 1 節「系統關係只准從看到的資料來」。認可後判斷寫在 `src/ontology.py`（純函式）、抽資料寫在 `src/snapshot.py`；新的邊預設是推測、不准進 `grouping.failing_links`。
+ * **快照切錯了（服務切錯、鍵配錯）？** 不改快照、不加覆寫表：回頭改收日誌那一層（`deploy/fluent-bit/` 或各系統的欄位），或改 `src/ontology.py` 的通用規則讓同類情況一起變好。
  * **要支援另一種日誌或 Trace 的資料庫？** 在 `src/logs.py`／`src/traces.py` 加一個照 `LogStore`／`TraceStore` 的類別，回傳的形狀跟現有的一樣，`main.py` 的 `log_store`／`trace_store` 加一個選項。
    請求一律經通道（`self.channel.request(...)`，預設 `DatasourceProxy`），來源類別裡不准自己拼 `/api/datasources/proxy/...`。要直連資料來源的通道等於多一把 Token，要使用者先改第 1 節的界線。
    `src/evidence/`、`rca.py` 不准出現任何一種資料庫的名字或查詢語法。要有「同一批資料、兩種來源、整包證據一樣」的測試（`tests/test_backends.py`），樣本要從真的元件錄。
@@ -116,6 +139,7 @@ python -m pytest tests -q                                             # SQLite
 TEST_DATABASE_URL=postgresql+psycopg://… python -m pytest tests -q    # PostgreSQL 再跑一遍
 helm lint deploy/helm/aiops-lite                                      # 有動 chart 的時候
 python -m eval.run --set tuning && python -m eval.run --set heldout   # 有動提示詞或證據前處理的時候：改之前、改之後各跑一次
+python -m src.snapshot                                                # 有動 Ontology 的時候：對真的 Grafana 跑一次，回報抽了幾筆、幾條邊、哪些服務查失敗
 ```
 
 測試用的 Grafana、VictoriaLogs、VictoriaTraces、Elasticsearch、Tempo 回應是實際錄下來的（`tests/fixtures/grafana13/`），不要手寫假的回應格式去取代。
