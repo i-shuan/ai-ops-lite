@@ -88,42 +88,54 @@
 
 ## 3. 函式簽名
 
-### `src/logs.py`（`LogStore` 兩種實作都要；`tests/test_backends.py` 補「同一批資料、兩種來源、結果一樣」）
+### `src/logs.py`（`LogStore` 兩種實作都有；樣本從真元件錄，`tests/test_backends.py` 兩邊對照）—— 已實作（#67、第 4 步）
 
 ```python
-def sample(self, services: list[str], start: datetime, end: datetime, size: int) -> list[dict[str, Any]]: ...
-    # 每個服務各取最多 size 筆，不限等級；回傳的列跟 search_errors 同一種形狀（多帶原始欄位）
-def count_values(self, values: list[str], start: datetime, end: datetime) -> dict[str, dict[str, int]]: ...
-    # 全文找每個值，依 service.name 分組計數：{值: {服務: 筆數}}。給藏在訊息文字裡的鍵用；
-    # 結構化欄位的鍵照舊用 search_timeline(field, values, ...)
+def services(self, start: datetime, end: datetime, limit: int) -> list[str]: ...
+    # 時間窗內有日誌的系統，筆數多的在前。ES 用 terms 聚合：系統欄位要是 keyword（text 會回錯，不在程式裡補）
+def sample(self, services: list[str], start: datetime, end: datetime, size: int) -> dict[str, list[dict[str, Any]]]: ...
+    # 每個系統各取最新 size 筆、不限等級、帶全部欄位；沒日誌的系統是空清單
+def count_values(self, values: list[str], services: list[str], start: datetime, end: datetime, field: str = "") -> dict[str, dict[str, int]]: ...
+    # {值: {系統: 筆數}}，沒出現補 0。field 空 = 比對訊息文字；有給 = 那個欄位的值完全一樣
 ```
 
-### `src/ontology.py`（純函式、只用標準函式庫；核心從 `tools/log_inventory.py` 搬來，`tools/` 改成 import 它）
+原本寫「結構化鍵用 `search_timeline`」不可行：它不分系統計數，算不出「A 的值有多少在 B」。改成 `count_values(field=…)`。
+原本沒寫要抽哪些系統：只抽「看過的系統」會漏掉從沒告警的下游，所以加 `services()` 從日誌列出。
+
+### `src/ontology.py`（純函式、只用標準函式庫）—— 已實作（第 4 步）
 
 ```python
-def candidates(rows: list[dict], *, max_keys: int) -> list[Candidate]          # 欄位、長相、角色、這個服務的值（只在記憶體）
-def containment(a_values: set[str], b_values: set[str]) -> float              # |A∩B| / |A|
-def hosted_on(rows: list[dict], fields: LogFields) -> dict[tuple[str, str], int]   # (服務, 主機) → 筆數
-def score(edge: dict | None, *, seen: bool, both_active: bool, now: datetime) -> dict   # 回傳要寫回的欄位
-def status(edge: dict) -> str                                                 # "確立"／"候選"
+def sources_from_rows(rows_by_service, skip=()) -> list[Source]          # sample 的結果 → 每個系統一個 Source（主機欄位不當鍵）
+def hosted_on(rows_by_service) -> dict[tuple[str, str], int]              # (系統, 主機) → 筆數；主機欄位照 HOST_ORDER 取第一個
+def candidates(sources, structured, *, max_keys, max_values) -> list[dict]
+    # 角色在 KEY_ROLES 的欄位，出現越多筆越前面；帶 structured（之後用欄位比對還是文字比對）與值（只在記憶體）
+def shared_key_edge(service, field, other, other_field, *, found, checked, pattern) -> dict   # 兩端照字母序、比例記方向、沒有原始值
+def is_seen(found: int) -> bool                                             # 共用的值 ≥ MIN_SHARED_VALUES（既有門檻）
+def score(edge, *, seen, both_active, now, detail=None) -> dict | None
+def score_run(existing, observed, evaluated, now) -> list[dict]             # 只動「兩端都有日誌而且真的比到」的邊
+def status(edge) -> str                                                     # "確立"／"候選"（推導，不存）
 ```
 
-### `src/snapshot.py`（排程入口：`python -m src.snapshot`，跟 `main` 同一層）
+### `src/snapshot.py`（排程入口：`python -m src.snapshot`，Helm 的 CronJob）—— 已實作（第 4 步）
 
 ```python
-def run(settings: Settings, *, now: datetime, logs: LogStore, db: Database) -> dict   # 回傳這次的 ontology_runs 列
+def run(settings: Settings, *, now: datetime, logs: LogStore, db: Database) -> dict   # 回傳這次的 ontology_runs 內容
 ```
 
-流程：`db.start_run` → 每個服務 `logs.sample` → `ontology.candidates` → 結構化鍵用 `search_timeline`、文字鍵用 `count_values` → `ontology.containment` → `ontology.score` → `db.upsert_ontology_edges` → `db.finish_run`。
+流程：`db.start_run` → `logs.services` → `logs.sample` → `ontology.hosted_on`、`ontology.candidates` →
+每個候選：別的系統有同名欄位的用 `count_values(field=…)`，其餘系統比對訊息文字 → `ontology.shared_key_edge`／`is_seen` →
+`ontology.score_run` → `db.upsert_ontology_edges` → `db.finish_run`。
+「分母」只在兩端都有日誌、而且這次真的比到時才加：沒排進候選、查詢失敗、靜默都不動（凍結）。
 
-### `src/db.py`
+### `src/db.py` —— 已實作（#66）
 
 ```python
 def start_run(self, window_start, window_end, now) -> int
 def finish_run(self, run_id, *, sampled, silent, failed, edges_written, now) -> None
-def upsert_ontology_edges(self, rows: list[dict], run_id: int) -> int
-def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 照活躍比例、last_seen 排序；不設門檻
 def latest_run(self) -> dict | None                                            # 最後一次 finished_at 不為空的排程
+def upsert_ontology_edges(self, rows: list[dict], run_id: int) -> int         # 照寫不計分；時間可以是 ISO 字串
+def all_ontology_edges(self) -> list[dict]                                     # 計分要用全部的邊
+def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 照活躍比例、last_seen 排序；不設門檻
 ```
 
 ### 事故端（不改簽名，只加內容）

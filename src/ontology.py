@@ -180,6 +180,29 @@ def _flatten(doc: Any, prefix: str = "") -> Iterator[tuple[str, Any]]:
         yield prefix[:-1], doc
 
 
+def record_from_flat(flat: dict[str, Any], time_keys: Iterable[str] = TIME_KEYS, message_keys: Iterable[str] = MESSAGE_KEYS,
+                     skip: Iterable[str] = ()) -> Record:
+    """一筆已經攤平成一層的日誌（鍵是帶點的欄位名稱）→ Record。time_keys、message_keys 依序找第一個有的；skip 的鍵不當欄位。"""
+    time_keys, message_keys, skip = tuple(time_keys), tuple(message_keys), set(skip)
+    ts = None
+    for key in time_keys:
+        if isinstance(flat.get(key), str):
+            stamp = parse_stamp(flat[key], None)
+            ts = stamp[0] if stamp else None
+            break
+    message = next((str(flat[k]) for k in message_keys if k in flat), "")
+    fields = [(k, str(v)) for k, v in flat.items()
+              if k not in time_keys and k not in message_keys and k not in skip and v is not None and not isinstance(v, (list, dict))]
+    template, params, words = None, [], None
+    if message:
+        fields += extract_kv(message[:MAX_MESSAGE_CHARS])
+        template, params = make_template(message.splitlines()[0])
+        words = template.split(" ")
+    tid = template_id(template) if template else ""
+    fields += [(f"{tid}#p{i}", v) for i, v in enumerate(params[:MAX_PARAMS], 1)]
+    return Record(ts, fields, message[:MAX_MESSAGE_CHARS], template=template, words=words, level=level_of(message))
+
+
 def read_jsonl(lines: Iterable[str]) -> Iterator[Record]:
     for line in lines:
         line = line.strip()
@@ -189,23 +212,7 @@ def read_jsonl(lines: Iterable[str]) -> Iterator[Record]:
             doc = json.loads(line)
         except ValueError:
             continue
-        flat = {k: v for k, v in _flatten(doc) if v is not None and not isinstance(v, (list, dict))}
-        ts = None
-        for key in TIME_KEYS:
-            if isinstance(flat.get(key), str):
-                stamp = parse_stamp(flat[key], None)
-                ts = stamp[0] if stamp else None
-                break
-        message = next((str(flat[k]) for k in MESSAGE_KEYS if k in flat), "")
-        fields = [(k, str(v)) for k, v in flat.items() if k not in TIME_KEYS and k not in MESSAGE_KEYS]
-        template, params, words = None, [], None
-        if message:
-            fields += extract_kv(message[:MAX_MESSAGE_CHARS])
-            template, params = make_template(message.splitlines()[0])
-            words = template.split(" ")
-        tid = template_id(template) if template else ""
-        fields += [(f"{tid}#p{i}", v) for i, v in enumerate(params[:MAX_PARAMS], 1)]
-        yield Record(ts, fields, message[:MAX_MESSAGE_CHARS], template=template, words=words, level=level_of(message))
+        yield record_from_flat({k: v for k, v in _flatten(doc) if v is not None and not isinstance(v, (list, dict))})
 
 
 def read_text(lines: Iterable[str], head: str, day: datetime | None) -> Iterator[Record]:
@@ -483,3 +490,138 @@ def analyse(sources: list[Source]) -> dict[str, Any]:
                 counter[name] += n
         mentions[src.name] = counter
     return {"slots": slots, "pairs": pairs, "groups": entity_groups(pairs), "roles": roles, "mentions": mentions, "names": names}
+
+
+# ── Ontology 快照（src/snapshot.py 用）──
+# 這一段把「抽到的日誌列」變成邊，並照每次排程的結果計分。判斷只用上面既有的門檻（MIN_SHARED_VALUES 等，未驗證泛化），
+# 不新增「多像才算」的數字（CLAUDE.md 第 99 節第 3 把尺）。業務鍵的值只在記憶體裡算比例，不進回傳的邊（Ontology 快照的規則 1）。
+
+ROW_INTERNAL = ("_stream", "_stream_id")   # VictoriaLogs 每一列都帶、不是日誌內容的鍵
+HOST_ORDER = ("host.name", "hostname", "host", "s-computername", "host.ip", "s-ip")   # 一筆有好幾個主機欄位時取第一個
+KEY_ROLES = ("請求／交易編號", "流程物件", "流程物件（只在這個來源）", "資源", "識別碼（沒有時間，分不出壽命）")   # 像業務鍵的角色
+MESSAGE_KEY = "_msg"   # 邊的一端是「訊息文字」時，key 裡那一端寫這個
+
+
+def sources_from_rows(rows_by_service: dict[str, list[dict[str, Any]]], skip: Iterable[str] = ()) -> list[Source]:
+    """LogStore.sample 的結果 → 每個系統一個 Source。列已經是一層的字典：時間在 _time、訊息在 _msg（src/logs.py 的約定）。
+    skip 是不當欄位的鍵（系統名稱欄位、Elasticsearch 原本的時間與訊息欄位）；主機欄位也不當業務鍵。"""
+    drop = set(skip) | set(ROW_INTERNAL) | HOST_FIELDS
+    out = []
+    for service, rows in rows_by_service.items():
+        src = Source(service)
+        for row in rows:
+            src.add(record_from_flat(row, ("_time",), ("_msg",), drop))
+        out.append(src)
+    return out
+
+
+def hosted_on(rows_by_service: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, str], int]:
+    """(系統, 主機) → 這次抽到的列裡有幾筆同時寫著兩者。沒有主機欄位的列不算。"""
+    out: Counter = Counter()
+    for service, rows in rows_by_service.items():
+        for row in rows:
+            host = next((str(row[k]) for k in HOST_ORDER if row.get(k) not in (None, "")), "")
+            if host:
+                out[(service, host)] += 1
+    return dict(out)
+
+
+def candidates(sources: list[Source], structured: dict[str, set[str]], *, max_keys: int, max_values: int) -> list[dict[str, Any]]:
+    """每個系統最多 max_keys 個像業務鍵的欄位（角色在 KEY_ROLES 裡），出現在越多筆的越前面。
+    structured[系統] 是那個系統的列裡直接有的欄位名稱：在裡面的是結構化欄位（之後用欄位精確比對），其他是從訊息文字拆出來的。
+    每個候選帶最多 max_values 個值（出現次數多的在前）——**只在記憶體裡**，snapshot 拿去反查完就丟。"""
+    roles = analyse(sources)["roles"]
+    out = []
+    for src in sources:
+        picked = [(name, stat) for name, stat in src.fields.items() if roles.get((src.name, name), ("",))[0] in KEY_ROLES]
+        picked.sort(key=lambda x: (-x[1].records, x[0]))
+        for name, stat in picked[:max_keys]:
+            values = sorted((v for v in stat.values if informative(v)), key=lambda v: (-stat.values[v][0], v))[:max_values]
+            if values:
+                out.append({"service": src.name, "field": name, "structured": name in structured.get(src.name, set()),
+                            "pattern": stat.shapes.most_common(1)[0][0] if stat.shapes else "", "values": values})
+    return out
+
+
+def containment(found: int, checked: int) -> float:
+    """反查的值裡有多少比例在另一邊出現。"""
+    return found / checked if checked else 0.0
+
+
+def shared_key_edge(service: str, field: str, other: str, other_field: str, *, found: int, checked: int, pattern: str) -> dict[str, Any]:
+    """一次反查的結果（service 的 field 的值，在 other 的 other_field 裡找到 found 個）→ 一條 shared_key 邊（還沒計分）。
+    兩端照字母序排成 a、b（方向不明）；比例記在「誰的值在誰那裡」的那一個方向。回傳的東西裡沒有任何一個值。"""
+    forward = service <= other
+    a, b = (service, other) if forward else (other, service)
+    fa, fb = (field, other_field) if forward else (other_field, field)
+    side = "a" if forward else "b"
+    return {"kind": "shared_key", "a": a, "b": b, "key": f"{fa}↔{fb}",
+            "detail": {"key_fields": {"a": fa, "b": fb}, "pattern": {side: pattern},
+                       "ratio": {("a_in_b" if forward else "b_in_a"): round(containment(found, checked), 4)},
+                       "values_checked": {side: checked}}}
+
+
+def merge_detail(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """同一次排程裡同一條邊從兩個方向都比到：兩邊的比例、長相、反查筆數合在一起。"""
+    out = {**old}
+    for part in ("pattern", "ratio", "values_checked"):
+        out[part] = {**old.get(part, {}), **new.get(part, {})}
+    return out
+
+
+def is_seen(found: int) -> bool:
+    """這一次算不算看到這條邊：共用的值至少 MIN_SHARED_VALUES 個（既有的門檻，未驗證泛化）。比例不設門檻，照實記下、只拿來排序。"""
+    return found >= MIN_SHARED_VALUES
+
+
+def _day(t: Any) -> str:
+    return (t.isoformat() if isinstance(t, datetime) else str(t or ""))[:10]
+
+
+def status(edge: dict[str, Any]) -> str:
+    """確立：看過至少兩次，而且第一次與最後一次不在同一天（UTC）；其餘是候選。由欄位推導，不另外存。"""
+    return "確立" if edge.get("runs_seen", 0) >= 2 and _day(edge.get("first_seen")) != _day(edge.get("last_seen")) else "候選"
+
+
+def score(edge: dict[str, Any] | None, *, seen: bool, both_active: bool, now: datetime,
+          detail: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """一條邊這一次排程之後的樣子。both_active = 兩端這次都有日誌、而且真的比到了（沒比到的不算分母）。
+      不是 both_active → 原樣不動（靜默、查失敗、這次沒排進候選：凍結，不扣分、不刪）
+      新的、這次看到 → runs_seen 1、runs_both_active 1
+      舊的、這次看到 → 兩個都加一、last_seen 換成現在、detail 換成這次的
+      舊的、這次沒看到 → 只有分母加一
+    回傳 None = 新的而且沒看到（不寫）。"""
+    if not both_active:
+        return edge
+    if edge is None:
+        if not seen:
+            return None
+        return {"detail": detail or {}, "first_seen": now, "last_seen": now, "runs_seen": 1, "runs_both_active": 1}
+    out = {**edge, "runs_both_active": edge["runs_both_active"] + 1}
+    if seen:
+        out.update(runs_seen=edge["runs_seen"] + 1, last_seen=now, detail=detail if detail is not None else edge.get("detail", {}))
+    return out
+
+
+def edge_id(edge: dict[str, Any]) -> tuple[str, str, str, str]:
+    return edge["kind"], edge["a"], edge["b"], edge.get("key", "")
+
+
+def score_run(existing: list[dict[str, Any]], observed: list[dict[str, Any]], evaluated: set[tuple[str, str, str, str]],
+              now: datetime) -> list[dict[str, Any]]:
+    """一次排程的計分。existing 是資料庫裡全部的邊；observed 是這次看到的邊（kind、a、b、key、detail）；
+    evaluated 是這次「兩端都有日誌而且真的比到了」的邊的 edge_id（看到的一定在裡面）。回傳要寫回的邊（有變的才回）。"""
+    current = {edge_id(e): e for e in existing}
+    found: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for e in observed:
+        key = edge_id(e)
+        found[key] = {**e, "detail": merge_detail(found[key]["detail"], e["detail"])} if key in found else e
+    out = []
+    for key in sorted(set(current) | set(found)):
+        both = key in evaluated or key in found
+        after = score(current.get(key), seen=key in found, both_active=both, now=now,
+                      detail=found[key]["detail"] if key in found else None)
+        if after is not None and both:
+            out.append({"kind": key[0], "a": key[1], "b": key[2], "key": key[3], **{k: after[k] for k in (
+                "detail", "first_seen", "last_seen", "runs_seen", "runs_both_active")}})
+    return out

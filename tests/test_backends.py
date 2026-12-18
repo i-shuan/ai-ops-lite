@@ -303,3 +303,20 @@ def test_sample_and_count_values_give_the_same_answer_from_both_sources():
     a, b = es("sample").sample(SERVICES + ["nobody"], *HOUR, 2), v.sample(SERVICES + ["nobody"], *HOUR, 2)
     assert {s: [essence(r) for r in rows] for s, rows in a.items()} == {s: [essence(r) for r in rows] for s, rows in b.items()}
     assert es("count_values").count_values(VALUES, SERVICES, *HOUR) == v.count_values(VALUES, SERVICES, *HOUR)
+
+
+def test_services_lists_who_has_logs_and_count_values_can_match_a_field_exactly():
+    v = victoria()
+    assert v.services(*HOUR, 10) == ["cim-eap", "amhs-mcs", "mq-broker"]   # 筆數多的在前（5、1、1），同筆數照名稱
+    assert v.services(*HOUR, 1) == ["cim-eap"]
+    assert v.count_values(["LOT24A0031", "LOT-NOPE"], SERVICES, *HOUR, field="lot_id") == {
+        "LOT24A0031": {"mq-broker": 0, "cim-eap": 2, "amhs-mcs": 1}, "LOT-NOPE": {"mq-broker": 0, "cim-eap": 0, "amhs-mcs": 0}}
+
+
+@pytest.mark.skipif("services" not in ES or "count_values_field" not in ES,
+                    reason="elasticsearch.json 還沒錄 services／count_values_field：跑 record_ontology.py")
+def test_services_and_field_counts_give_the_same_answer_from_both_sources():
+    v = victoria()
+    assert es("services").services(*HOUR, 10) == v.services(*HOUR, 10)
+    assert es("count_values_field").count_values(["LOT24A0031", "LOT-NOPE"], SERVICES, *HOUR, field="lot_id") == \
+        v.count_values(["LOT24A0031", "LOT-NOPE"], SERVICES, *HOUR, field="lot_id")

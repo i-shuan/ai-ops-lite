@@ -347,10 +347,12 @@ class Database:
 
     def upsert_ontology_edges(self, rows: list[dict[str, Any]], run_id: int) -> int:
         """照寫：每一列是 src/ontology.py 算好的整條邊（EDGE_FIELDS），同一個 (kind, a, b, key) 已經有就覆蓋。
+        時間可以是 datetime 或 all_ontology_edges 讀出來的 ISO 字串（計分後原樣寫回）。
         這裡不計分、不刪；回傳寫了幾條。"""
         with self.engine.begin() as conn:
             for row in rows:
-                values = {k: row[k] for k in EDGE_FIELDS if k != "detail"} | {
+                values = {k: _time(row[k]) if k in ("first_seen", "last_seen") and isinstance(row[k], str) else row[k]
+                          for k in EDGE_FIELDS if k != "detail"} | {
                     "key": row.get("key", ""), "last_run_id": run_id,
                     "detail": json.dumps(row.get("detail", {}), ensure_ascii=False, sort_keys=True)}
                 same = sa.and_(*(ontology_edges.c[k] == values[k] for k in ("kind", "a", "b", "key")))

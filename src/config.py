@@ -74,6 +74,11 @@ class Settings:
     healthcheck_stuck_seconds: int = 600       # 同一輪跑超過這麼久，/healthz 回 503
     rounds_retention_days: int = 90            # rounds 表保留幾天
     annotation_max_rule_links: int = 5         # 註記最後一行最多列幾條規則連結
+    # Ontology 快照（src/snapshot.py）：全部是成本上限，不是判斷門檻；起始值未驗證泛化（使用者同意起始值，2026-12-18）
+    ontology_window_hours: int = 24            # 一次排程看多長的時間窗
+    ontology_sample_size: int = 2000           # 每個系統抽幾筆原文
+    ontology_max_keys: int = 20                # 每個系統最多幾個候選業務鍵拿去反查
+    ontology_max_values_per_key: int = 50      # 每個候選鍵最多拿幾個值去反查
 
     @classmethod
     def load(cls, path: str | None = None) -> "Settings":
@@ -215,10 +220,14 @@ FIELDS: tuple[tuple[str, str, str | None, str, Any, Any], ...] = (
     ("healthcheck_stuck_seconds", "healthcheck", "stuck_seconds", INT, 30, None),
     ("rounds_retention_days", "", "rounds_retention_days", INT, 1, None),
     ("annotation_max_rule_links", "annotation", "max_rule_links", INT, 0, None),
+    ("ontology_window_hours", "ontology", "window_hours", INT, 1, 168),
+    ("ontology_sample_size", "ontology", "sample_size", INT, 100, 50000),
+    ("ontology_max_keys", "ontology", "max_keys", INT, 1, 200),
+    ("ontology_max_values_per_key", "ontology", "max_values_per_key", INT, 1, 500),
     *((key, "", key, INT, TIMING_MINIMUM[key], None) for key in TIMING_DEFAULTS),
 )
 # 區段照這個順序檢查鍵名（第一個寫錯的先報）。outputs 由 output_options 自己檢查（它的子區段比較深）
-SECTIONS = ("grafana", "webhook", "database", "llm", "logs", "traces", "labels", "metrics", "healthcheck", "annotation")
+SECTIONS = ("grafana", "webhook", "database", "llm", "logs", "traces", "labels", "metrics", "healthcheck", "annotation", "ontology")
 # 整段交給專門函式的區段，它們認得的鍵
 WHOLE_SECTION_KEYS = {
     "labels": {"detect", "severity", "service", "default_severity", "remediation"},

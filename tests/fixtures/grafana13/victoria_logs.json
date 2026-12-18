@@ -599,6 +599,38 @@
     "status": 200,
     "response": "{\"service.name\":\"cim-eap\",\"v0\":\"2\",\"v1\":\"0\",\"v2\":\"1\",\"v3\":\"0\"}\n{\"service.name\":\"mq-broker\",\"v0\":\"0\",\"v1\":\"1\",\"v2\":\"0\",\"v3\":\"0\"}\n"
    }
+  ],
+  "count_values_field": [
+   {
+    "request": {
+     "method": "POST",
+     "path": "/api/datasources/proxy/uid/<uid>/select/logsql/query",
+     "params": {},
+     "form": {
+      "query": "{dataset=\"factory\"} \"service.name\":in(\"mq-broker\",\"cim-eap\",\"amhs-mcs\") (\"lot_id\":=\"LOT24A0031\" or \"lot_id\":=\"LOT-NOPE\") | stats by (\"service.name\") count() if (\"lot_id\":=\"LOT24A0031\") as v0, count() if (\"lot_id\":=\"LOT-NOPE\") as v1",
+      "start": "2026-11-20T23:36:38.000000Z",
+      "end": "2026-11-21T00:37:38.000000Z"
+     }
+    },
+    "status": 200,
+    "response": "{\"service.name\":\"cim-eap\",\"v0\":\"2\",\"v1\":\"0\"}\n{\"service.name\":\"amhs-mcs\",\"v0\":\"1\",\"v1\":\"0\"}\n"
+   }
+  ],
+  "services": [
+   {
+    "request": {
+     "method": "POST",
+     "path": "/api/datasources/proxy/uid/<uid>/select/logsql/query",
+     "params": {},
+     "form": {
+      "query": "{dataset=\"factory\"} * | stats by (\"service.name\") count() as n",
+      "start": "2026-11-20T23:36:38.000000Z",
+      "end": "2026-11-21T00:37:38.000000Z"
+     }
+    },
+    "status": 200,
+    "response": "{\"service.name\":\"cim-eap\",\"n\":\"5\"}\n{\"service.name\":\"mq-broker\",\"n\":\"1\"}\n{\"service.name\":\"amhs-mcs\",\"n\":\"1\"}\n"
+   }
   ]
  }
 }

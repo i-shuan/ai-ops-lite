@@ -78,7 +78,7 @@ main（一輪的流程：照設定建來源物件、學系統關係、叫 rca、
    ▲
 server（HTTP 服務與排程；流程只呼叫 main 的那一輪，另外直接用 db 落地 Webhook、用 grafana 解析它）
 
-snapshot（Ontology 快照的排程入口，跟 main 同一層：照設定建日誌來源、叫 ontology 算、寫 db；server 與 main 都不 import 它）
+snapshot（Ontology 快照的排程入口，跟 main 同一層：用 main 的 log_store 建日誌來源、叫 ontology 算、寫 db；server 與 main 都不 import 它）
 tools/log_inventory.py（離線讀檔的入口：只 import src.ontology；src 不准 import tools）
 ```
 
@@ -104,7 +104,7 @@ tools/log_inventory.py（離線讀檔的入口：只 import src.ontology；src �
 | `src/outputs.py` | 註記以外的三個出口：事故 API、修復請求、知識庫（含佔位、不重送、重試；知識庫目前只有佔位） |
 | `src/db.py` | SQLAlchemy Core（SQLite／PostgreSQL），啟動自動建表與補欄位 |
 | `src/ontology.py` | Ontology 的純函式核心（從 `tools/log_inventory.py` 搬來）：剖析日誌行、判欄位角色、算欄位之間的包含比例、算 `hosted_on`／`shared_key` 邊與計分。不連線、不讀設定 |
-| `src/snapshot.py` | Ontology 快照的排程入口（K8s CronJob 跑 `python -m src.snapshot`）：經 `LogStore.sample` 抽原文 → 候選鍵用 `search_timeline` 跨服務精確比對 → 寫 `ontology_edges`／`ontology_runs`。查失敗的服務記進 `ontology_runs`，不讓整次失敗 |
+| `src/snapshot.py` | Ontology 快照的排程入口（K8s CronJob 跑 `python -m src.snapshot`）：經 `LogStore.services`／`LogStore.sample` 抽原文 → 候選鍵用 `LogStore.count_values` 到別的系統精確反查（同名欄位比值、其餘比訊息文字）→ 寫 `ontology_edges`／`ontology_runs`。查失敗的服務記進 `ontology_runs`，不讓整次失敗 |
 | `tools/log_inventory.py` | 現場人工探勘用的讀檔入口（報告不含原始值），核心用 `src.ontology` |
 
 依賴方向不准反過來（例如 `grouping` import `grafana`）。目前沒有自動檢查，靠 code review。

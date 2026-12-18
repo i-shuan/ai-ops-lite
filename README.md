@@ -409,6 +409,7 @@ metrics:
 | `outputs.incident_api.*`、`outputs.remediation.*`、`outputs.rag.*` | 空、`enabled: false` | 三個出口；沒設 = 佔位（`rag` 設了也還不送） |
 | `debounce_seconds`、`followup_seconds`、`close_after_seconds` | 60、60、300 | 等多久開始分析、多久續跑、安靜多久結案 |
 | `timezone`、`log_level` | `Asia/Taipei`、`INFO` | `DEBUG` 會記下送給 LLM 的內容與原始回應 |
+| `ontology.window_hours`、`ontology.sample_size`、`ontology.max_keys`、`ontology.max_values_per_key` | 24、2000、20、50 | Ontology 快照（`python -m src.snapshot`，Helm 的 CronJob）：看多長、每個系統抽幾筆、最多幾個候選鍵、每個鍵反查幾個值。全部是成本上限（未驗證泛化） |
 
 刻意不開放設定的內部常數（都是版面或查詢量的上限，沒有判斷門檻，多數**未驗證泛化**）：因果鏈最多 4 步、別的解釋最多 2 個、依據等級的判定規則（三級，見第 7 節）、最後一筆錯誤往回找 24 小時且最多 5 個系統、一種錯誤最多列 5 個會變的數字、
 名稱比對至少 3 個字、關係先取 500 條候選再挑 20 條、合併時最多取回 5 條失敗的 Trace、快速檢視的指標最多 5 條、連結最多追 3 條、

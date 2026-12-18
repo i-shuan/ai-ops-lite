@@ -1,4 +1,4 @@
-"""補錄 Ontology 快照用的兩個日誌查詢（sample、count_values）的腳本（留著是為了交代來源，測試不會執行它）。
+"""補錄 Ontology 快照用的日誌查詢（sample、count_values、services）的腳本（留著是為了交代來源，測試不會執行它）。
 
 為什麼另一支：record_victoria.py、record_elasticsearch.py 一跑就整份重錄（連 Trace 都要），這兩個查詢是後來加的，
 只補錄它們、其他已經錄好的內容原樣不動。兩支完整的腳本也加了同樣兩條，之後整份重錄時會一起錄。
@@ -103,5 +103,8 @@ for path, store in ((vl_file, vlogs), (es_file, elastic)):
     data = json.loads(path.read_text(encoding="utf-8"))
     record(data["exchanges"], "sample", lambda: store.sample(SERVICES + ["nobody"], START, END, 2))
     record(data["exchanges"], "count_values", lambda: store.count_values(VALUES, SERVICES, START, END))
+    record(data["exchanges"], "count_values_field",
+           lambda: store.count_values(["LOT24A0031", "LOT-NOPE"], SERVICES, START, END, field="lot_id"))
+    record(data["exchanges"], "services", lambda: store.services(START, END, 10))
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 admin.delete(f"/api/datasources/uid/{es_uid}")
