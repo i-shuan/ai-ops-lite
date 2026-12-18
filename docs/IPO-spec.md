@@ -1,6 +1,6 @@
-# Ontology 快照：實作規格（對照 `ipo-1`、`ipo-2` 兩份 IPO）
+# Ontology 快照：實作規格（對照 `aiops-lite-IPO.pptx`）
 
-> **讀法**：看 `docs/ipo-1-ontology-snapshot.pptx`（離線排程）、`docs/ipo-2-incident-analysis.pptx`（告警觸發）對流程，讀這份寫程式。
+> **讀法**：看 `docs/aiops-lite-IPO.pptx`（一頁：上半 Offline 離線排程、下半 Inline 告警觸發）對流程，讀這份寫程式。
 > **狀態**：設計稿（2026-12-18），程式還沒動。這份跟 `CLAUDE.md` 衝突時以 `CLAUDE.md` 為準，並回報衝突，不要自己挑一邊。
 > 數字標「起始值」的都是成本上限或預設值，未驗證泛化；要改先問。
 
