@@ -567,6 +567,38 @@
     "status": 400,
     "response": "remoteAddr: \"127.0.0.1:36474, X-Forwarded-For: 127.0.0.1, 127.0.0.1\"; requestURI: /select/logsql/query?end=2026-11-21T00%3A37%3A38.000000Z&query=%7Bdataset%3D+%22service.name%22%3Ain%28%22mq-broker%22%2C%22cim-eap%22%2C%22amhs-mcs%22%29+%22log.level%22%3Ain%28%22ERROR%22%2C%22error%22%2C%22Error%22%2C%22FATAL%22%2C%22fatal%22%2C%22CRITICAL%22%2C%22critical%22%29+%7C+sort+by+%28_time%29+desc+%7C+limit+5&start=2026-11-20T23%3A36%3A38.000000Z; cannot parse query [{dataset= \"service.name\":in(\"mq-broker\",\"cim-eap\",\"amhs-mcs\") \"log.level\":in(\"ERROR\",\"error\",\"Error\",\"FATAL\",\"fatal\",\"CRITICAL\",\"critical\") | sort by (_time) desc | limit 5]: unexpected token \"(\" in _stream filter; want 'or', 'and', '}' or ','; context: [{dataset= \"service.name\":in(]\n"
    }
+  ],
+  "sample": [
+   {
+    "request": {
+     "method": "POST",
+     "path": "/api/datasources/proxy/uid/<uid>/select/logsql/query",
+     "params": {},
+     "form": {
+      "query": "{dataset=\"factory\"} \"service.name\":in(\"mq-broker\",\"cim-eap\",\"amhs-mcs\",\"nobody\") | sort by (_time) desc partition by (\"service.name\") limit 2",
+      "start": "2026-11-20T23:36:38.000000Z",
+      "end": "2026-11-21T00:37:38.000000Z"
+     }
+    },
+    "status": 200,
+    "response": "{\"_time\":\"2026-11-21T00:31:38Z\",\"_stream_id\":\"00000000000000007d565a758d67dde2f14e810ed583f330\",\"_stream\":\"{dataset=\\\"factory\\\"}\",\"_msg\":\"lot track-in complete\",\"dataset\":\"factory\",\"carrier_id\":\"FOUP0555\",\"eqp_id\":\"EQP-CVD-03\",\"log.level\":\"INFO\",\"lot_id\":\"LOT24A0060\",\"service.name\":\"cim-eap\"}\n{\"_time\":\"2026-11-21T00:29:58Z\",\"_stream_id\":\"00000000000000007d565a758d67dde2f14e810ed583f330\",\"_stream\":\"{dataset=\\\"factory\\\"}\",\"_msg\":\"T3 timeout waiting S6F12 reply\",\"dataset\":\"factory\",\"carrier_id\":\"FOUP0120\",\"eqp_id\":\"EQP-ETCH-02\",\"log.level\":\"ERROR\",\"lot_id\":\"LOT24A0058\",\"service.name\":\"cim-eap\"}\n{\"_time\":\"2026-11-21T00:29:38Z\",\"_stream_id\":\"00000000000000007d565a758d67dde2f14e810ed583f330\",\"_stream\":\"{dataset=\\\"factory\\\"}\",\"_msg\":\"transfer job aborted: destination port occupied\",\"dataset\":\"factory\",\"carrier_id\":\"FOUP0912\",\"eqp_id\":\"STK01\",\"log.level\":\"ERROR\",\"lot_id\":\"LOT24A0031\",\"service.name\":\"amhs-mcs\"}\n{\"_time\":\"2026-11-21T00:30:18Z\",\"_stream_id\":\"00000000000000007d565a758d67dde2f14e810ed583f330\",\"_stream\":\"{dataset=\\\"factory\\\"}\",\"_msg\":\"consumer lag exceeded on queue lot.dispatch\",\"dataset\":\"factory\",\"log.level\":\"ERROR\",\"service.name\":\"mq-broker\"}\n"
+   }
+  ],
+  "count_values": [
+   {
+    "request": {
+     "method": "POST",
+     "path": "/api/datasources/proxy/uid/<uid>/select/logsql/query",
+     "params": {},
+     "form": {
+      "query": "{dataset=\"factory\"} \"service.name\":in(\"mq-broker\",\"cim-eap\",\"amhs-mcs\") (_msg:seq(\"S6F12\") or _msg:seq(\"lot.dispatch\") or _msg:seq(\"HSMS\") or _msg:seq(\"NOPE\")) | stats by (\"service.name\") count() if (_msg:seq(\"S6F12\")) as v0, count() if (_msg:seq(\"lot.dispatch\")) as v1, count() if (_msg:seq(\"HSMS\")) as v2, count() if (_msg:seq(\"NOPE\")) as v3",
+      "start": "2026-11-20T23:36:38.000000Z",
+      "end": "2026-11-21T00:37:38.000000Z"
+     }
+    },
+    "status": 200,
+    "response": "{\"service.name\":\"cim-eap\",\"v0\":\"2\",\"v1\":\"0\",\"v2\":\"1\",\"v3\":\"0\"}\n{\"service.name\":\"mq-broker\",\"v0\":\"0\",\"v1\":\"1\",\"v2\":\"0\",\"v3\":\"0\"}\n"
+   }
   ]
  }
 }
