@@ -661,6 +661,14 @@ s11 的答案鍵 2026-11-28 改過（使用者決定）：原本只認 `MariaDb`
 另外：`RELEASE_NOTES.md`（版本說明）、`docs/IPO.md`（輸入／處理／輸出的資料規格，對接下游用）、`config.example.yaml`（設定的完整說明）、`deploy/helm/aiops-lite`、`deploy/fluent-bit/`（三個系統的範例）、`dashboards/`、
 `eval/`（評估）、`tests/`（`tests/fixtures/grafana13/README.md` 寫每份錄下來的樣本怎麼錄的）、`demo/README.md`（Grafana 實際畫面）。
 
+現場導入用的兩個工具（開發工具，不進映像檔）：
+- `tools/log_inventory.py`：命令列讀日誌檔，出一份欄位與結構的報告（不含原始值）。
+- `tools/sandbox/`（日誌沙盒）：`python -m tools.sandbox`，開 `http://127.0.0.1:8765/`。上傳現場的日誌檔（JSON lines、IIS W3C、純文字），
+  先看剖析出的欄位（`service.name`、`host.name`、`host.ip`、`client.address`、時間）對不對，再照資料的日期每天跑一次 Ontology 快照，
+  看學到的主機、業務鍵、存取日誌關係與欄位缺口。用的是正式的 `src/logs.py`、`src/snapshot.py`，日誌查詢由 `tools/sandbox/logsql.py`
+  （跟測試的假 Grafana 同一份）回答；只綁本機、資料庫是暫存的 SQLite、不讀 `config.yaml`、除了日誌查詢以外的請求一律擋掉，不會送出任何東西。
+  結果接近但不等於現場：欄位是沙盒剖析的、只模擬 VictoriaLogs、沒有 Trace 與指標。設計與限制見 `docs/log-sandbox-design.md`。
+
 測試：`python -m pytest tests -q`；`TEST_DATABASE_URL=postgresql+psycopg://… python -m pytest tests -q` 在 PostgreSQL 上跑同一批。
 幾個專門的測試：`tests/test_backends.py`（兩種來源給一樣的證據）、`tests/test_stress_evidence_graph.py`（證據層與 graph 的壓測）、`tests/test_explore_links.py`（快速檢視的網址）、`tests/test_eval_smoke.py`（eval 跟著 `src/` 動得了）。
 

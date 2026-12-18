@@ -1,4 +1,4 @@
-"""src/snapshot.py 一次排程：經假的 Grafana（tests/logsql.py 照 LogsQL 真的去篩）抽樣、反查、計分、寫 ontology_edges／ontology_runs。
+"""src/snapshot.py 一次排程：經假的 Grafana（tools/sandbox/logsql.py 照 LogsQL 真的去篩）抽樣、反查、計分、寫 ontology_edges／ontology_runs。
 資料是這裡寫的日誌列（VictoriaLogs 回的那種形狀）；查詢語法跟真的 VictoriaLogs 有沒有一樣由 test_grafana.py 對著錄下來的回應把關。"""
 from __future__ import annotations
 
