@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from src import ontology
 from tools import log_inventory as inv
 
 START = datetime(2026, 12, 15, 17, 0, 0)
@@ -60,7 +61,7 @@ def run(tmp_path):
     gw, svc, web = write_logs(tmp_path)
     sources = [inv.read_source("gw", inv.expand(str(gw / "*.txt"))), inv.read_source("svc", inv.expand(str(svc))),
                inv.read_source("web", inv.expand(str(web / "*.log")))]
-    return sources, inv.analyse(sources)
+    return sources, ontology.analyse(sources)
 
 
 def test_parsing_reads_each_shape_of_log(tmp_path):
@@ -108,8 +109,8 @@ def test_mentions_use_name_boundaries(tmp_path):
     """gw 的文字寫了 SvcCheck：svc 後面接大寫，算提到 svc。"""
     _, result = run(tmp_path)
     assert result["mentions"]["gw"]["svc"] == 100
-    assert inv.names_in("Message", {"mes": "x"}, "y") == []
-    assert inv.names_in("MESValidation", {"mes": "x"}, "y") == ["mes"]
+    assert ontology.names_in("Message", {"mes": "x"}, "y") == []
+    assert ontology.names_in("MESValidation", {"mes": "x"}, "y") == ["mes"]
 
 
 def test_report_has_no_raw_values_unless_asked(tmp_path):
@@ -130,10 +131,10 @@ def test_cli_writes_report(tmp_path):
 
 
 def test_timestamps():
-    assert inv.parse_stamp("2026/12/15 下午 11:16:09 x", None)[0] == datetime(2026, 12, 15, 23, 16, 9)
-    assert inv.parse_stamp("2026-12-15 12:05:01 AM x", None)[0] == datetime(2026, 12, 15, 0, 5, 1)
-    assert inv.parse_stamp("[2026-12-15T23:16:09.123] x", None)[0] == datetime(2026, 12, 15, 23, 16, 9, 123000)
-    assert inv.parse_stamp("12/15/2026 11:16:09 PM x", None)[0] == datetime(2026, 12, 15, 23, 16, 9)
-    assert inv.parse_stamp("   at Foo.Bar()", None) is None
+    assert ontology.parse_stamp("2026/12/15 下午 11:16:09 x", None)[0] == datetime(2026, 12, 15, 23, 16, 9)
+    assert ontology.parse_stamp("2026-12-15 12:05:01 AM x", None)[0] == datetime(2026, 12, 15, 0, 5, 1)
+    assert ontology.parse_stamp("[2026-12-15T23:16:09.123] x", None)[0] == datetime(2026, 12, 15, 23, 16, 9, 123000)
+    assert ontology.parse_stamp("12/15/2026 11:16:09 PM x", None)[0] == datetime(2026, 12, 15, 23, 16, 9)
+    assert ontology.parse_stamp("   at Foo.Bar()", None) is None
     assert inv.day_from_path("D:/logs/svc/20261216/02.log") == datetime(2026, 12, 16)
     assert inv.day_from_path("u_ex261215.log") == datetime(2026, 12, 15)
