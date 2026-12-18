@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -18,9 +19,13 @@ from src.ontology import MESSAGE_KEYS, TIME_KEYS, parse_stamp, read_text
 from tools.log_inventory import day_from_path, detect_format, sniff
 
 FORMATS = ("jsonl", "w3c", "text")
-STANDARD = ("service.name", "host.name", "host.ip", "client.address")   # 預覽與缺口檢查看的欄位（README 第 9 節的統一欄位）
-# 預設的欄位改名。IIS 照 README 第 9 節（c-ip → client.address、s-ip → host.ip）；deploy/fluent-bit/ 還沒有 IIS 範例，對齊前是暫定
-DEFAULT_RENAMES = {"w3c": {"c-ip": "client.address", "s-ip": "host.ip", "s-computername": "host.name"}, "jsonl": {}, "text": {}}
+STANDARD = ("service.name", "log.level", "host.name", "host.ip", "client.address")   # 預覽與缺口檢查看的欄位（README 第 9 節的統一欄位）
+# 預設的欄位改名。JSON 的 level 照 deploy/fluent-bit/mq-broker.yaml；IIS 照 README 第 9 節（c-ip → client.address、s-ip → host.ip），
+# deploy/fluent-bit/ 還沒有 IIS 範例，對齊前是暫定
+DEFAULT_RENAMES = {"w3c": {"c-ip": "client.address", "s-ip": "host.ip", "s-computername": "host.name"},
+                   "jsonl": {"level": "log.level"}, "text": {}}
+# 純文字：時間後面緊接著的等級字樣（可以有中括號）拆成 log.level、從訊息拿掉，跟 deploy/fluent-bit/ 的 amhs-mcs、cim-eap 範例一樣
+RE_TEXT_LEVEL = re.compile(r"^\[?(TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\]?(?:\s+|$)", re.I)
 DEFAULT_TZ = {"w3c": "+00:00", "jsonl": "+08:00", "text": "+08:00"}   # IIS 的 W3C 日誌預設寫 UTC；沒寫時區的其他格式預設台灣時間
 PREVIEW_ROWS = 5
 
@@ -32,6 +37,7 @@ class FileSettings:
     tz: str = ""                                               # 沒寫時區的時間當成哪一區（+08:00）；空的 = 照格式的預設
     renames: dict[str, str] | None = None                      # 欄位改名；None = 照格式的預設
     constants: dict[str, str] = field(default_factory=dict)    # 每一筆都補上的欄位（收集端加的 host.name、host.ip），檔案裡有的不蓋掉
+    split_level: bool = True                                   # 純文字：行首的等級字樣拆成 log.level
 
 
 @dataclass
@@ -141,6 +147,11 @@ def _w3c(fh: Any, zone: timezone) -> list[tuple[datetime | None, str, dict[str, 
     return out
 
 
+def _level(message: str, split: bool) -> tuple[str, dict[str, Any]]:
+    m = RE_TEXT_LEVEL.match(message) if split else None
+    return (message[m.end():], {"log.level": m[1].upper()}) if m else (message, {})
+
+
 def load(path: str, filename: str, settings: FileSettings) -> Loaded:
     """讀一份暫存的上傳檔。filename 是原本的檔名（用來找檔名裡的日期，例如 IIS 的 u_ex261215）。"""
     encoding, head = sniff(path)
@@ -160,7 +171,7 @@ def load(path: str, filename: str, settings: FileSettings) -> Loaded:
             parsed = _w3c(fh, zone)
         else:
             day = day_from_path(filename)
-            parsed = [(r.ts.replace(tzinfo=zone) if r.ts else None, r.text, {}) for r in read_text(fh, head, day)]
+            parsed = [(r.ts.replace(tzinfo=zone) if r.ts else None, *_level(r.text, settings.split_level)) for r in read_text(fh, head, day)]
     loaded = Loaded([], fmt, encoding, tz, renames, records=len(parsed))
     for ts, message, fields in parsed:
         if ts is None:

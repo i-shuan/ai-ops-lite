@@ -23,6 +23,7 @@
   th, td { border-bottom:1px solid var(--line); padding:4px 8px; text-align:left; vertical-align:top; }
   th { background:var(--soft); font-weight:600; white-space:nowrap; }
   td.msg { font-family:Consolas,monospace; font-size:12px; max-width:520px; white-space:pre-wrap; word-break:break-all; }
+  pre.msg { font-family:Consolas,monospace; font-size:12px; white-space:pre-wrap; word-break:break-all; background:var(--soft); padding:8px; border-radius:4px; }
   .miss { color:var(--bad); }
   .muted { color:var(--muted); }
   .warn { background:var(--warnbg); color:var(--warn); border-radius:4px; padding:6px 10px; margin:6px 0; }
@@ -44,11 +45,11 @@
 <body>
 <header>
   <h1>aiops-lite 日誌沙盒</h1>
-  <span class="note">只在本機、跟正式環境完全隔開：不讀 config.yaml、資料庫是暫存的、不寫註記、不送出任何東西。關掉程式資料就刪。</span>
+  <span class="note">只在本機、跟正式環境完全隔開：資料庫是暫存的、不寫註記、不送出任何東西（只有你在頁籤二按了「問 LLM」才會送證據給 LLM）。關掉程式資料就刪。</span>
 </header>
 <nav>
   <button class="on" data-tab="onto">① Ontology 快照驗證</button>
-  <button data-tab="incident">② 事故分析（還沒做）</button>
+  <button data-tab="incident">② 事故重播</button>
 </nav>
 <main>
 <section id="tab-onto">
@@ -78,12 +79,29 @@
 </section>
 
 <section id="tab-incident" class="hidden">
-  <div class="box muted">事故分析沙盒（選告警系統與時間窗 → 預覽證據包，LLM 預設關閉）排在下一步，設計見 docs/log-sandbox-design.md 第 5 節。</div>
+  <div class="warn">用頁籤一上傳的日誌，模擬「這幾個系統響了告警」，跑一次正式那一輪裡的<b>收斂 → 收證據 → 分析</b>。不寫註記、不送事故 API、不送修復請求；
+    下面的註記只是排出來給你看。<b>LLM 預設不問</b>：只顯示會送給它的完整內容。</div>
+  <div id="rp-empty" class="box muted">先到頁籤一上傳日誌。</div>
+  <div id="rp-form" class="hidden">
+    <h2>1. 哪些系統響了告警</h2>
+    <div id="rp-snapshot" class="muted"></div>
+    <div id="rp-services" class="row" style="gap:8px 20px"></div>
+    <h2>2. 時間</h2>
+    <div class="row">
+      <label>告警開始（UTC）<input id="rp-start" size="22" placeholder="2026-12-16 02:00:00"></label>
+      <label>分析的時間點 now（UTC）<input id="rp-now" size="22" placeholder="2026-12-16 02:15:00"></label>
+      <span class="muted">證據的時間窗跟正式一樣：告警開始往前推 logs.window_padding_minutes，到 now；勾系統時預設帶它的第一筆錯誤（訊息裡有 ERROR 字樣的），可以改。</span>
+    </div>
+    <h2>3. 要不要問 LLM</h2>
+    <div id="rp-llm"></div>
+    <div class="row" style="margin-top:10px"><button class="act primary" id="rp-run">重播這一輪</button></div>
+  </div>
+  <div id="rp-result"></div>
 </section>
 </main>
 
 <script>
-const STANDARD = ["service.name", "host.name", "host.ip", "client.address"];
+const STANDARD = ["service.name", "log.level", "host.name", "host.ip", "client.address"];
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let state = { uploads: [] };
@@ -156,6 +174,7 @@ function fileCard(u) {
         <label>沒寫時區的時間當成<input data-k="tz" value="${esc(s.tz || u.tz)}" size="7"></label>
         <label>欄位改名（原名=新名，一行一個）<textarea data-k="renames">${esc(lines(u.renames))}</textarea></label>
         <label>每筆都補上（檔案裡有的不蓋）<textarea data-k="constants">${esc(lines(s.constants))}</textarea></label>
+        <label style="flex-direction:row;gap:4px;align-items:center"><input type="checkbox" data-k="split_level" ${s.split_level === false ? "" : "checked"}>純文字：行首的等級拆成 log.level</label>
         <button class="act" data-save="${u.id}">重新剖析</button>
       </div></details>
   </div>`;
@@ -163,26 +182,30 @@ function fileCard(u) {
 
 function render() {   // 檔案或設定一改就呼叫：上一次的快照結果已經不是這批資料的，收掉
   if ($("#result").innerHTML.trim()) $("#result").innerHTML = '<p class="muted">檔案或剖析設定改過了，上一次的快照結果已收掉：按上面的按鈕重跑。</p>';
+  if ($("#rp-result") && $("#rp-result").innerHTML.trim()) $("#rp-result").innerHTML = '<p class="muted">檔案或剖析設定改過了，上一次的重播結果已收掉。</p>';
   $("#files").innerHTML = state.uploads.map(fileCard).join("");
   document.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => { state = await call("DELETE", "/api/files/" + b.dataset.del); render(); });
   document.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
     const box = b.closest(".box"), get = (k) => box.querySelector(`[data-k="${k}"]`).value;
-    const body = { service: get("service"), format: get("format"), tz: get("tz"), renames: pairs(get("renames")), constants: pairs(get("constants")) };
+    const body = { service: get("service"), format: get("format"), tz: get("tz"), renames: pairs(get("renames")), constants: pairs(get("constants")),
+                   split_level: box.querySelector('[data-k="split_level"]').checked };
     try { state = await call("POST", "/api/files/" + b.dataset.save, JSON.stringify(body), { "Content-Type": "application/json" }); render(); }
     catch (e) { alert(e.message); }
   });
   const svc = state.services || [];
-  $("#coverage").innerHTML = svc.length ? `<table><tr><th>系統</th><th>筆數</th><th>哪幾天（UTC）</th><th>host.name</th><th>host.ip</th><th>client.address</th><th>欄位缺口</th></tr>` +
+  $("#coverage").innerHTML = svc.length ? `<table><tr><th>系統</th><th>筆數</th><th>哪幾天（UTC）</th><th>log.level</th><th>host.name</th><th>host.ip</th><th>client.address</th><th>欄位缺口</th></tr>` +
     svc.map((s) => {
       const gaps = [];
+      if (!s["log.level"]) gaps.push("沒有 log.level：事故時撈不到錯誤日誌（統一欄位的必要欄位；收集端要拆出等級）");
       if (!s["host.name"]) gaps.push("沒有 host.name：學不到它住哪台主機（hosted_on）");
       else if (!s["host.ip"]) gaps.push("沒有 host.ip：別的系統的存取日誌對不回它");
       if (!s["client.address"]) gaps.push("沒有 client.address：它的存取日誌對不出呼叫端（不是存取日誌就正常）");
       return `<tr><td>${esc(s.service)}</td><td>${s.rows}</td><td>${s.days.join("、")}</td>` +
-        ["host.name", "host.ip", "client.address"].map((k) => `<td class="${s[k] ? "" : "miss"}">${s[k]}</td>`).join("") +
+        ["log.level", "host.name", "host.ip", "client.address"].map((k) => `<td class="${s[k] ? "" : "miss"}">${s[k]}</td>`).join("") +
         `<td>${gaps.map(esc).join("<br>") || "—"}</td></tr>`;
     }).join("") + "</table>" : "還沒有資料";
   $("#run").disabled = !(state.days || []).length;
+  renderReplayForm();
   $("#days").textContent = (state.days || []).length ? `資料涵蓋 ${state.days.length} 天（UTC 日期）：${state.days.join("、")}；每天一次，now ＝那天結束` : "";
 }
 
@@ -227,6 +250,8 @@ $("#run").onclick = async () => {
   $("#result").innerHTML = '<p class="muted">跑快照中…</p>';
   try {
     const r = await call("POST", "/api/snapshot");
+    state.snapshot = true;
+    renderReplayForm();
     const runs = r.runs.map((x) => `<tr><td>${esc(x.window)}</td><td>${Object.entries(x.sampled).map(([k, v]) => `${esc(k)} ${v}`).join("、") || "—"}</td>
       <td>${x.silent.map(esc).join("、") || "—"}</td><td>${Object.keys(x.failed).map(esc).join("、") || "—"}</td><td>${x.edges_written}</td>
       <td>${Object.entries(x.access_log).map(([k, v]) => `${esc(k)}：對到 ${v.matched}、自己 ${v.self}、多個系統 ${v.ambiguous}、對不到 ${v.no_owner}`).join("<br>") || "—"}</td></tr>`).join("");
@@ -246,6 +271,88 @@ $("#run").onclick = async () => {
     $("#result").innerHTML = `<p class="err">${esc(e.message)}</p>`;
   }
   $("#run").disabled = false;
+};
+
+// ── 頁籤二：事故重播 ──
+const picked = new Set();
+const shortTime = (iso) => (iso || "").replace("T", " ").replace(/\.\d+Z$|Z$/, "");
+const addMinutes = (text, minutes) => {
+  const t = new Date(text.replace(" ", "T") + "Z");
+  return isNaN(t) ? "" : shortTime(new Date(t.getTime() + minutes * 60000).toISOString());
+};
+
+function renderReplayForm() {
+  const svc = state.services || [];
+  $("#rp-empty").classList.toggle("hidden", svc.length > 0);
+  $("#rp-form").classList.toggle("hidden", svc.length === 0);
+  for (const name of [...picked]) if (!svc.some((s) => s.service === name)) picked.delete(name);
+  $("#rp-snapshot").innerHTML = state.snapshot
+    ? "關係：用頁籤一最近一次快照學到的（存取日誌、service graph 記下的呼叫）；這次重播記下的不寫回快照。"
+    : '<span class="miss">還沒跑頁籤一的快照</span>：關係只會有這次重播自己看到的（錯誤日誌指名）。要看存取日誌學到的呼叫，先到頁籤一跑快照。';
+  $("#rp-services").innerHTML = svc.map((s) => `<label style="flex-direction:row;gap:6px;align-items:center;color:var(--fg)">
+      <input type="checkbox" data-svc="${esc(s.service)}" ${picked.has(s.service) ? "checked" : ""}>${esc(s.service)}
+      <span class="muted">${s.errors ? `錯誤字樣 ${s.errors} 筆，第一筆 ${esc(shortTime(s.first_error))}` : "沒有錯誤字樣"}</span></label>`).join("");
+  document.querySelectorAll("[data-svc]").forEach((box) => box.onchange = () => {
+    const s = svc.find((x) => x.service === box.dataset.svc);
+    if (box.checked) {
+      picked.add(s.service);
+      if (!$("#rp-start").value && s.first_error) {
+        $("#rp-start").value = shortTime(s.first_error);
+        $("#rp-now").value = addMinutes($("#rp-start").value, 15);
+      }
+    } else picked.delete(s.service);
+  });
+  $("#rp-llm").innerHTML = state.llm
+    ? `<label style="flex-direction:row;gap:6px;align-items:center;color:var(--fg)"><input type="checkbox" id="rp-ask">問 LLM：
+         會把下面「送給 LLM 的內容」送到 <b>${esc(state.llm.host)}</b>（${esc(state.llm.model)}）。日誌原文沒有遮罩</label>`
+    : '<span class="muted">沒有 LLM 的設定，只產生證據與「會送給 LLM 的內容」。要問 LLM：啟動時加 <code>--llm config.yaml</code>（只用它的 llm 一段）。</span>';
+}
+
+const GRADE = { direct: "直接證據", indirect: "間接證據", inference: "推測" };   // 跟 src/report.py 的 GRADE_TEXT 同一套
+function pretty(value) { return esc(JSON.stringify(value, null, 1)); }
+
+function incidentView(inc, i) {
+  const o = inc.overview;
+  const pairsList = (items) => items.map((x) => `<li>${esc(Array.isArray(x) ? x[0] + "｜" + x[1] : x)}</li>`).join("");
+  const chain = inc.chain.length ? `<table><tr><th>角色</th><th>系統</th><th>依據等級</th><th>原因</th><th>建議</th></tr>` +
+    inc.chain.map((c) => `<tr><td>${c.role === "chain" ? "因果鏈" : "別的解釋"}</td><td>${esc(c.source)}</td><td>${esc(GRADE[c.grade] || c.grade)}</td>
+      <td>${esc(c.reason)}</td><td>${esc(c.action || "")}</td></tr>`).join("") + "</table>" : "";
+  const ev = inc.evidence;
+  const packs = Object.keys(ev).map((k) => {
+    const v = ev[k], n = Array.isArray(v) ? `${v.length} 筆` : v && typeof v === "object" ? `${Object.keys(v).length} 項` : "";
+    return `<details><summary><code>${esc(k)}</code> <span class="muted">${n}</span></summary><pre class="msg" style="max-height:360px;overflow:auto">${pretty(v)}</pre></details>`;
+  }).join("");
+  return `<div class="box">
+    <h3>事故 ${i + 1}：${inc.services.map(esc).join("、")}（收斂告警 ${inc.alerts} 筆）</h3>
+    <div><b>註記第 2 行</b>：${esc(inc.summary)}</div>
+    ${inc.errors.map((e) => `<div class="warn">${esc(e)}</div>`).join("")}
+    ${chain}
+    <h3>證據概況（程式算的，跟送給 LLM 的第 0 節同一份）</h3>
+    <ul>${pairsList(o.have || [])}${pairsList((o.missing || []).map((x) => ["缺" + x[0], x[1]]))}${pairsList((o.failed || []).map((x) => ["查詢失敗：" + x[0], x[1]]))}${(o.off || []).map((x) => `<li>沒接${esc(x[0])}<span class="muted">（沙盒裡本來就沒有；現場要在 config.yaml 設 ${esc(x[1])}）</span></li>`).join("")}</ul>
+    <h3>證據包（每一包的原樣）</h3>${packs}
+    <h3>送給 LLM 的內容（${inc.prompt_chars} 字）</h3>
+    <details><summary>展開看全文${inc.analyzed || inc.chain.length ? "（這次已送出）" : "（這次沒有送出）"}</summary><pre class="msg" style="max-height:480px;overflow:auto">${esc(inc.prompt)}</pre></details>
+    <h3>註記預覽（沒有寫進 Grafana；連結指向沙盒，點了沒有作用）</h3>
+    <div class="box" style="background:var(--soft)">${inc.annotation}</div>
+  </div>`;
+}
+
+$("#rp-run").onclick = async () => {
+  const body = { services: [...picked], started_at: $("#rp-start").value, now: $("#rp-now").value, llm: !!($("#rp-ask") && $("#rp-ask").checked) };
+  if (body.llm && !confirm(`會把證據（含日誌原文）送到 ${state.llm.host}。確定？`)) return;
+  $("#rp-run").disabled = true;
+  $("#rp-result").innerHTML = `<p class="muted">${body.llm ? "收證據、問 LLM 中…" : "收證據中…"}</p>`;
+  try {
+    const r = await call("POST", "/api/replay", JSON.stringify(body), { "Content-Type": "application/json" });
+    const links = r.links.length ? r.links.map((l) => esc(l.join(" ↔ "))).join("、") : "沒有（各系統各開一張）";
+    $("#rp-result").innerHTML = `<h2>結果</h2>
+      <p>時間窗：告警開始 ${esc(shortTime(r.window.started_at))}、now ${esc(shortTime(r.window.now))}（UTC）・拿來合併的連結：${links}・
+        ${r.llm ? `問了 LLM（${esc(r.llm.host)}）` : "沒有問 LLM"}・關係${r.relations_from_snapshot ? "含頁籤一的快照" : "不含快照"}</p>
+      ${r.incidents.map(incidentView).join("")}`;
+  } catch (e) {
+    $("#rp-result").innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
+  $("#rp-run").disabled = false;
 };
 
 call("GET", "/api/state").then((s) => { state = s; render(); });

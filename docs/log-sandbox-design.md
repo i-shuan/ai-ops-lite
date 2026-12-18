@@ -1,6 +1,6 @@
 # 日誌沙盒（本機上傳驗證工具）設計
 
-**狀態（2026-12-18）**：頁籤一（Ontology 快照驗證）做好了，`python -m tools.sandbox`；頁籤二（事故分析）還沒做。實作與設計不同的地方、驗證狀態見最後一節。
+**狀態（2026-12-19）**：兩個頁籤都做好了，`python -m tools.sandbox [--llm config.yaml]`。頁籤一（Ontology 快照驗證）見第 11 節，頁籤二（事故重播）見第 12 節：實作與設計不同的地方、驗證狀態都寫在那兩節。
 
 拿到現場的日誌檔，不用架 Grafana、VictoriaLogs、Elasticsearch，在本機網頁上傳就能看到：
 
@@ -144,3 +144,21 @@ src.logs.VictoriaLogs ──▶ src.grafana.Grafana ──transport──▶ 沙
 - 實測過：`tests/test_sandbox.py` 7 個測試；全套測試 SQLite 517 個全過（`test_server` 有既有的 WinError 10053 不穩，乾淨的 main 上同樣 3 次失敗 2 次，跟這次無關）。
   在瀏覽器上傳三種格式的**模擬**日誌（JSON lines、多行純文字、IIS W3C）：預覽、欄位涵蓋、改欄位改名後重新剖析、跑 3 天的快照（11 條關係：3 條 hosted_on、1 條 access_log、7 條 shared_key，含「候選 → 確立」）都正常，主控台沒有錯誤。
 - 沒測過：**真的現場日誌**（格式、編碼、量）；50 萬筆在記憶體裡跑不跑得動；Big5／UTF-16 編碼的檔案（沿用 `log_inventory` 的判斷，沒在沙盒裡試）；PostgreSQL（沙盒只用暫存 SQLite）。
+
+## 12. 頁籤二的實作（事故重播）
+
+| 項目 | 實作 |
+| --- | --- |
+| 一輪的步驟 | 選的系統各做一筆告警（規則名稱「沙盒模擬告警」、P2、告警開始＝畫面上填的時間）→ `main.observe`（合併的連結，跟正式同一條規則）→ `grouping.converge` → `main.evidence_for`（證據）→ `main._analyze`（問 LLM、檢查回答、依據等級）。沒有 `outputs`、不寫註記：註記只用 `report.render` 排出來 |
+| `src/` 的改動 | 只有一個：`main._analyze` 裡收證據那段抽成 `main.evidence_for`，`_analyze` 多一個 `evidence` 參數（已經收好就直接用）。沙盒先收證據給人看，再把同一包交給 `_analyze`，看到的就是分析用的那一包；正式那一輪的行為沒變 |
+| 關係 | 用頁籤一最近一次快照的資料庫複本：存取日誌、service graph 學到的呼叫會進「系統上下游關係」那一包；重播記下的關係寫在複本，不寫回快照。沒跑過快照就只有這次自己看到的 |
+| 時間 | 告警開始與分析的時間點（now）都是 UTC。勾系統時預設帶它第一筆訊息裡有 ERROR 字樣的時間、now ＝再過 15 分鐘（只是預設值，不是判斷）；證據的時間窗照正式的 `Window.of_incident` |
+| 畫面 | 合併的連結、每張事故的註記第 2 行、因果鏈與依據等級（有問 LLM 時）、證據概況（`report.overview`）、每一包證據的原樣、送給 LLM 的完整內容與字數、註記預覽 |
+| LLM | 預設不問：沙盒的設定沒有 `llm.url`，`analyze_full` 不連線、第 2 行是 `[未經分析]`。啟動時給了 `--llm config.yaml` 才讀那份設定，**只借 `llm` 一段**（網址、模型、金鑰、選項），Grafana 還是沙盒自己；畫面上勾了「問 LLM」、按確認才送。畫面只拿得到主機與模型，金鑰不出程式 |
+| `log.level` | 做頁籤二時發現純文字日誌沒有等級欄位，錯誤日誌一筆都撈不到（正式的查詢比的是 `log.level`）。改成跟 `deploy/fluent-bit/` 的範例一樣：純文字行首的等級字樣（可以有中括號）拆成 `log.level`、從訊息拿掉（可以關）；JSON 的 `level` 預設改名成 `log.level`（mq-broker 範例）。IIS 沒有等級欄位，頁籤一會列成缺口 |
+
+**驗證狀態**：
+- 實測過：`tests/test_sandbox.py` 12 個（頁籤二 5 個：只問日誌、不送任何別的請求；跟正式一樣不因為只有存取日誌的呼叫就合併；沒說要問就不問 LLM、問的時候只用 llm 那一段的網址與金鑰；HTTP；行首等級）。
+  全套測試 SQLite 521 過，1 個失敗是 `test_server` 既有的 WinError 10053 不穩。
+  瀏覽器上傳三種格式的模擬日誌、跑快照、重播 lot-gw：撈到那筆多行的錯誤、關係帶出快照學到的存取日誌呼叫、證據概況、送給 LLM 的內容（1941 字）、註記預覽都正常，主控台沒有錯誤。
+- 沒測過：**對真的 LLM 問一次**（`--llm` 那條路只用假的 LLM 回應測過；沙盒用的是正式的 `_analyze`，但沒有拿真的模型走過一遍）；真的現場日誌；PostgreSQL。

@@ -4,6 +4,10 @@
 LogsQL；跟真的 VictoriaLogs 答案一樣由 tests/test_grafana.py 把關）。handle 只回日誌查詢，其他任何請求一律 400：
 註記、指標、Trace、事故 API 在這裡結構上送不出去，不是靠程式記得不要呼叫。
 
+頁籤二（事故重播）：選的系統各做一筆告警 → main.observe（合併的連結）→ grouping.converge → main.evidence_for（證據）→
+main._analyze（問 LLM、檢查回答），跟正式的一輪同樣的呼叫；不建 outputs、不寫註記，註記只用 report.render 排出來給人看。
+LLM 預設不問（沙盒的設定沒有 llm.url）；啟動時給了 --llm config.yaml 才帶上那一段，這是沙盒唯一會連出去的地方，畫面上按了才送。
+
 快照照資料的日期（UTC）一天跑一次 snapshot.run，每天的 now ＝那天結束：多天的日誌會跟正式排程一樣，從「候選」變成「確立」。
 資料庫是暫存的 SQLite，每次重跑都重建，不讀 config.yaml 的 database.url。
 """
@@ -14,7 +18,8 @@ import json
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -22,13 +27,13 @@ import httpx
 import sqlalchemy as sa
 
 from src import db as dbmod
-from src import ontology, snapshot
+from src import grouping, main, ontology, rca, report, snapshot
 from src.config import Settings
 from src.db import Database
 from src.grafana import Grafana
 from src.logs import VictoriaLogs
 from tools.sandbox import logsql
-from tools.sandbox.load import STANDARD, FileSettings, Loaded, load
+from tools.sandbox.load import STANDARD, FileSettings, Loaded, iso, load
 
 UID = "sandbox"
 GRAFANA_URL = "http://sandbox.invalid"   # 不會真的連：transport 是 handle
@@ -52,8 +57,11 @@ class Upload:
 class Sandbox:
     """一個人在本機用的沙盒：上傳的檔案與資料列都在這個物件裡，程式結束就沒了（暫存資料夾在 close 刪掉）。"""
 
-    def __init__(self, workdir: str | None = None):
+    def __init__(self, workdir: str | None = None, llm: Settings | None = None, llm_transport: httpx.BaseTransport | None = None):
+        """llm：--llm 讀進來的 config.yaml，只用它的 llm 那一段（網址、模型、金鑰、選項）；None = 不問 LLM。
+        llm_transport 是問 LLM 那條 HTTP 的注入點（None = 真的連出去）。"""
         self.workdir = workdir or tempfile.mkdtemp(prefix="aiops-sandbox-")
+        self.llm, self.llm_transport = llm, llm_transport
         self.uploads: dict[int, Upload] = {}
         self.next_id = 1
         self._rows: list[dict[str, Any]] = []
@@ -112,13 +120,27 @@ class Sandbox:
         return httpx.Response(400, text=f"日誌沙盒只回日誌查詢，不送出任何東西：{request.method} {request.url.path}")
 
     def log_store(self, settings: Settings) -> VictoriaLogs:
-        grafana = Grafana(GRAFANA_URL, "sandbox", transport=httpx.MockTransport(self.handle), retries=0)
-        return VictoriaLogs(grafana, UID, settings.log_fields)
+        return VictoriaLogs(self.grafana(), UID, settings.log_fields)
 
     # ── 頁籤一：Ontology 快照 ──
-    def settings(self) -> Settings:
-        url = "sqlite:///" + os.path.join(self.workdir, "snapshot.db").replace("\\", "/")
-        return Settings(grafana_url=GRAFANA_URL, grafana_token="sandbox", webhook_token="sandbox", database_url=url)
+    def settings(self, db_file: str = "snapshot.db", with_llm: bool = False) -> Settings:
+        """沙盒用的設定：日誌來源是沙盒自己（UID），沒有 Trace、指標；with_llm 才帶上 --llm 那份設定的 llm 一段。"""
+        url = "sqlite:///" + os.path.join(self.workdir, db_file).replace("\\", "/")
+        settings = Settings(grafana_url=GRAFANA_URL, grafana_token="sandbox", webhook_token="sandbox", database_url=url,
+                            logs_datasource_uid=UID)
+        if with_llm and self.llm:
+            settings = replace(settings, llm_api_url=self.llm.llm_api_url, llm_api_key=self.llm.llm_api_key,
+                               llm_model=self.llm.llm_model, llm=self.llm.llm)
+        return settings
+
+    def grafana(self) -> Grafana:
+        return Grafana(GRAFANA_URL, "sandbox", transport=httpx.MockTransport(self.handle), retries=0)
+
+    def llm_view(self) -> dict[str, str] | None:
+        """畫面上「會送到哪裡」：只給主機與模型，金鑰不出這個物件。"""
+        if not (self.llm and self.llm.llm_api_url and self.llm.llm_model):
+            return None
+        return {"host": urlsplit(self.llm.llm_api_url).netloc, "model": self.llm.llm_model}
 
     def days(self) -> list[datetime]:
         """資料涵蓋的每一天（UTC 的日期），各跑一次快照。"""
@@ -177,6 +199,10 @@ class Sandbox:
                                                      **{name: 0 for name in STANDARD[1:]}})
             s["rows"] += 1
             s["days"].add(t.date().isoformat())
+            if ontology.level_of(row.get("_msg", "")) == "error":   # 只是給時間窗的預設值，不是判斷：分析時照正式的查詢撈錯誤
+                s["first_error"] = s.get("first_error") or row["_time"]
+                s["last_error"] = row["_time"]
+                s["errors"] = s.get("errors", 0) + 1
             for name in STANDARD[1:]:
                 if row.get(name) not in (None, ""):
                     s[name] += 1
@@ -186,7 +212,46 @@ class Sandbox:
         return {"uploads": [{"id": u.id, "filename": u.filename, "settings": vars(u.settings), **u.loaded.summary()}
                             for u in self.uploads.values()],
                 "rows": len(self._rows), "max_rows": MAX_ROWS, "days": [d.date().isoformat() for d in self.days()],
-                "services": self.services_view()}
+                "services": self.services_view(), "llm": self.llm_view(),
+                "snapshot": os.path.exists(os.path.join(self.workdir, "snapshot.db"))}
+
+    # ── 頁籤二：事故重播 ──
+    def replay(self, services: list[str], started_at: datetime, now: datetime, use_llm: bool = False) -> dict[str, Any]:
+        """選的系統各響一筆告警（started_at 開始），在 now 這個時間點跑一次正式的「一輪」裡收斂與分析那幾步。
+        關係的資料庫是頁籤一快照的複本（有跑過的話）：存取日誌、service graph 學到的呼叫會進關係；這一次記下的關係不寫回快照。"""
+        if not services:
+            raise ValueError("至少選一個告警的系統")
+        if not started_at < now:
+            raise ValueError("分析的時間點要在告警開始之後")
+        if use_llm and not self.llm_view():
+            raise ValueError("沒有 LLM 的設定：啟動時加 --llm config.yaml")
+        snap, path = os.path.join(self.workdir, "snapshot.db"), os.path.join(self.workdir, "replay.db")
+        if os.path.exists(path):
+            os.remove(path)
+        if os.path.exists(snap):
+            shutil.copyfile(snap, path)
+        settings, grafana = self.settings("replay.db", with_llm=use_llm), self.grafana()
+        firing = [grouping.Alert(f"sandbox-{s}", "firing", f"sandbox-{s}", "沙盒模擬告警", s, "P2", started_at, None)
+                  for s in services]
+        db = Database(settings.database_url)
+        try:
+            links, graph_edges = main.observe(settings, grafana, db, firing, [], now)
+            incidents = grouping.converge([], firing, [], links, now=now, close_after_seconds=settings.close_after_seconds)
+            out = []
+            for inc in incidents:
+                evidence = main.evidence_for(settings, db, grafana, inc, graph_edges, now)
+                groups = report.overview(evidence, settings.log_fields, settings.evidence.error_levels)
+                prompt = rca.build_prompt(evidence, report.overview_text(groups))
+                errors: list[str] = []
+                main._analyze(settings, db, grafana, inc, graph_edges, now, self.llm_transport, use_llm, errors, evidence=evidence)
+                body = report.render(inc, settings.grafana_url, settings.tz, settings.annotation_max_rule_links)
+                out.append({"services": inc.services, "alerts": inc.alert_count, "evidence": evidence, "overview": groups,
+                            "prompt": prompt, "prompt_chars": len(prompt), "analyzed": inc.analyzed, "summary": inc.summary,
+                            "chain": inc.chain, "errors": errors, "annotation": body["text"]})
+        finally:
+            db.close()
+        return {"links": [list(link) for link in links], "incidents": out, "llm": self.llm_view() if use_llm else None,
+                "window": {"started_at": iso(started_at), "now": iso(now)}, "relations_from_snapshot": os.path.exists(snap)}
 
 
 def _side(field: str, structured: bool) -> str:

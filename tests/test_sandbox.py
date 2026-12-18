@@ -78,8 +78,8 @@ def test_each_format_becomes_victorialogs_rows_with_the_unified_fields(sandbox):
     assert portal.rows[0] == {"_time": "2026-12-16T01:00:00.000000Z", "_msg": "query lot=LOT0000 by user u0",
                               "service.name": "web-portal", "host.name": "app-01", "host.ip": "10.0.0.1"}
     # 純文字：多行的錯誤併成一筆，系統名稱與主機由設定補上
-    error = next(r for r in gw.rows if "ERROR" in r["_msg"])
-    assert error["_msg"].splitlines() == ["ERROR failed lot_id=LOT0001", "at Foo.bar(Foo.java:12)", "at Baz.q(Baz.java:3)"]
+    error = next(r for r in gw.rows if r.get("log.level") == "ERROR")   # 行首的等級拆成 log.level（見下面等級那個測試）
+    assert error["_msg"].splitlines() == ["failed lot_id=LOT0001", "at Foo.bar(Foo.java:12)", "at Baz.q(Baz.java:3)"]
     assert (gw.records, len(gw.rows)) == (61, 61)
     assert {k: error[k] for k in ("service.name", "host.name", "host.ip")} == {"service.name": "lot-gw", "host.name": "app-02", "host.ip": "10.0.0.2"}
     # IIS：預設的欄位改名（README 第 9 節）、時間當 UTC、值是 - 的欄位不收
@@ -196,3 +196,85 @@ def test_only_pages_opened_from_this_machine_get_an_answer(served):
         assert client.get("/api/state", headers={"Host": "evil.example:80"}).status_code == 403   # DNS rebinding
         assert client.post("/api/snapshot", headers={"Origin": "https://evil.example"}).status_code == 403
         assert client.get("/api/state").status_code == 200
+
+
+# ── 頁籤二：事故重播 ──
+START = datetime(2026, 12, 16, 4, 0, tzinfo=timezone.utc)    # lot-gw 那筆 ERROR 在 12:30 台灣時間 = 04:30 UTC
+NOW = datetime(2026, 12, 16, 4, 45, tzinfo=timezone.utc)
+
+
+def test_plain_text_lines_get_their_level_like_the_fluent_bit_examples(sandbox):
+    up = sandbox.add("lotgw.log", text([16]), FileSettings(service="lot-gw"))
+    first = up.loaded.rows[0]
+    assert (first["log.level"], first["_msg"]) == ("INFO", "dispatch lot_id=LOT0000 to recipe")
+    error = next(r for r in up.loaded.rows if r["log.level"] == "ERROR")
+    assert error["_msg"].splitlines()[0] == "failed lot_id=LOT0001"
+    # 關掉就整行留在訊息裡，沒有等級欄位（畫面上會列成缺口）
+    up = sandbox.update(up.id, FileSettings(service="lot-gw", split_level=False))
+    assert "log.level" not in up.loaded.rows[0] and up.loaded.rows[0]["_msg"].startswith("INFO ")
+    # JSON 的 level 照 mq-broker 範例改成 log.level
+    up = sandbox.add("q.jsonl", b'{"time":"2026-12-16T01:00:00Z","level":"ERROR","message":"queue full"}\n', FileSettings(service="mq"))
+    assert up.loaded.rows[0]["log.level"] == "ERROR"
+
+
+def test_replay_runs_the_real_round_steps_without_the_llm_and_sends_nothing(sandbox):
+    loaded(sandbox).run_snapshot()
+    asked: list[str] = []
+    handle = sandbox.handle
+    sandbox.handle = lambda request: asked.append(request.url.path) or handle(request)
+    result = sandbox.replay(["lot-gw"], START, NOW)
+    [inc] = result["incidents"]
+    assert inc["services"] == ["lot-gw"] and not inc["analyzed"] and inc["summary"].startswith("[未經分析]")
+    # 正式的證據：撈到那筆錯誤，原文進了送給 LLM 的內容；頁籤一快照學到的存取日誌呼叫進了關係
+    assert [e["message"].splitlines()[0] for e in inc["evidence"]["error_logs"]] == ["failed lot_id=LOT0001"]
+    assert "failed lot_id=LOT0001" in inc["prompt"]
+    assert {(e["upstream"], e["downstream"], e["source"]) for e in inc["evidence"]["edges"]} == {("recipe-svc", "lot-gw", "access_log")}
+    assert result["relations_from_snapshot"] and result["llm"] is None
+    # 只問了日誌：沒有註記、指標、Trace 的請求
+    assert asked and set(asked) == {f"/api/datasources/proxy/uid/{core.UID}/select/logsql/query"}
+    assert "根因分析｜[未經分析]" in inc["annotation"]
+
+
+def test_replay_merges_only_what_the_real_rule_merges(sandbox):
+    loaded(sandbox).run_snapshot()
+    # recipe-svc 跟 lot-gw 之間只有存取日誌學到的呼叫，這段時間沒有失敗的呼叫、錯誤日誌也沒指名對方：不合併
+    result = sandbox.replay(["lot-gw", "recipe-svc"], START, NOW)
+    assert result["links"] == [] and sorted(i["services"][0] for i in result["incidents"]) == ["lot-gw", "recipe-svc"]
+
+
+def test_replay_asks_the_llm_only_when_told_and_only_with_the_llm_settings(tmp_path):
+    from src.config import Settings
+    sent: list[httpx.Request] = []
+    answer = {"summary": "lot-gw 處理 LOT0001 時失敗", "chain": [{"system": "lot-gw", "what": "failed lot_id=LOT0001"}],
+              "alternatives": [], "actions": [], "systems": ["lot-gw"], "ids": ["LOT0001"]}
+    reply = lambda r: sent.append(r) or httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer, ensure_ascii=False)}}]})
+    llm = Settings(grafana_url="http://real-grafana.test", grafana_token="secret-grafana", webhook_token="w",
+                   llm_api_url="http://llm.test/v1", llm_api_key="llm-key", llm_model="m")
+    sb = Sandbox(llm=llm, llm_transport=httpx.MockTransport(reply))
+    try:
+        loaded(sb)
+        assert sb.state()["llm"] == {"host": "llm.test", "model": "m"}   # 畫面只拿得到主機與模型
+        sb.replay(["lot-gw"], START, NOW)
+        assert sent == []                                                  # 沒說要問就不問
+        [inc] = sb.replay(["lot-gw"], START, NOW, use_llm=True)["incidents"]
+        assert len(sent) == 1 and sent[0].url.host == "llm.test" and sent[0].headers["authorization"] == "Bearer llm-key"
+        assert "failed lot_id=LOT0001" in json.loads(sent[0].content)["messages"][1]["content"]
+        assert inc["analyzed"] and inc["summary"].startswith("[LLM 推論]") and inc["chain"][0]["source"] == "lot-gw"
+        assert sb.settings(with_llm=True).grafana_url == core.GRAFANA_URL   # 只借 llm 那一段，Grafana 還是沙盒自己
+    finally:
+        sb.close()
+    with pytest.raises(ValueError, match="--llm"):
+        loaded(Sandbox()).replay(["lot-gw"], START, NOW, use_llm=True)
+
+
+def test_replay_over_http(served):
+    with httpx.Client(base_url=served) as client:
+        client.put("/api/files", params={"name": "gw.log", "settings": json.dumps({"service": "lot-gw"})}, content=text([16]))
+        state = client.get("/api/state").json()
+        assert state["services"][0]["first_error"] == "2026-12-16T04:30:00.000000Z" and state["snapshot"] is False
+        got = client.post("/api/replay", json={"services": ["lot-gw"], "started_at": "2026-12-16 04:00:00", "now": "2026-12-16T04:45:00Z"})
+        assert got.status_code == 200 and got.json()["incidents"][0]["evidence"]["error_logs"]
+        assert client.post("/api/replay", json={"services": ["lot-gw"], "started_at": "x", "now": "y"}).status_code == 400
+        assert client.post("/api/replay", json={"services": [], "started_at": "2026-12-16 04:00", "now": "2026-12-16 04:45"}).status_code == 400
+        assert "--llm" in client.post("/api/replay", json={"services": ["lot-gw"], "started_at": "2026-12-16 04:00",
+                                                          "now": "2026-12-16 04:45", "llm": True}).json()["error"]
