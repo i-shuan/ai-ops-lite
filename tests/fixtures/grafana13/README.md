@@ -16,6 +16,7 @@
 | `trace_links.json` | 訊息佇列的「連結」接法：eap 發一筆訊息，service-a／b／c 各自另開一條 Trace、只用連結指回發送的那一段（四條 Trace）。同樣的資料送進 VictoriaTraces v0.5.0 與 Tempo 2.9.0，經 Grafana 代理各取回消費端與發送端那兩條。VictoriaTraces 回 `FOLLOWS_FROM` 的 reference，Tempo 回 `links`（編號是 base64）。2026-11-27 錄 | `record_trace_links.py` |
 | `slow_requests.json` | 延遲類的事故：三條都成功、只是快慢不同的 Trace（orders-api → orders-db），日誌只有 INFO 與 WARN、帶 trace_id。同一批資料送進 VictoriaLogs v1.17.0＋VictoriaTraces v0.5.0 與 Elasticsearch 8.19.23＋Tempo 2.9.0，經 Grafana 代理錄下：不限失敗的 Trace 搜尋、用 trace id 查日誌、兩組各一次完整的證據收集。2026-11-27 錄 | `record_slow_requests.py` |
 | `prom_query_range_*.json` | 指標走勢的查詢（`/api/v1/query_range`）經 Grafana 代理查 VictoriaMetrics v1.110.0：佇列堆積、消費者數、沒有資料、查詢寫錯（422）。序列來自 RabbitMQ 3.12.1 的一次真的堆積（2026-11-25 第一次錄在 Prometheus 3.5.0），2026-11-27 照原本的時間戳寫進 VictoriaMetrics 重錄 | `record_metrics.py` |
+| `victoria_logs.json`、`elasticsearch.json` 的 `sample`、`count_values` | Ontology 快照用的兩個日誌查詢，同一批 factory 資料，經 Grafana 13.0.7 代理各錄一次（VictoriaLogs v1.17.0、Elasticsearch 8.19.23、外掛 0.34.0）。只補錄這兩條，其他內容原樣沒動。2026-12-18 錄 | `record_ontology.py` |
 | `meta.json` | Grafana 版本、錄製時間、資料源 uid | `record.py` |
 
 webhook 檔是 `{"headers", "body"}`（body 就是 Grafana 送的 JSON）；`victoria_*.json` 是 `{"exchanges": {名稱: [{"request", "status", "response"}]}}`，
