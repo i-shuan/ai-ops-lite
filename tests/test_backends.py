@@ -269,3 +269,37 @@ def test_a_round_with_elasticsearch_and_tempo_writes_the_same_kind_of_annotation
     assert "已有的證據｜告警 3 筆" in prompt and "錯誤日誌 4 種" in prompt
     assert "EQP-CVD-07" in prompt and "T3 timeout waiting S6F12 reply" in prompt
     assert "缺呼叫鏈｜" in prompt.split("【1.")[0] and "Tempo 裡沒有這些系統的失敗請求" in prompt or "失敗請求的呼叫鏈" in prompt.split("【1.")[0]
+
+
+# ── Ontology 快照用的兩個查詢：sample、count_values ──
+VALUES = ["S6F12", "lot.dispatch", "HSMS", "NOPE"]   # 訊息文字裡的詞：cim-eap 2 筆、mq-broker 1 筆、cim-eap 1 筆、沒有
+
+
+def test_sample_takes_the_newest_rows_of_each_service_with_every_field():
+    got = victoria().sample(SERVICES + ["nobody"], *HOUR, 2)
+    assert {s: [r["_msg"] for r in rows] for s, rows in got.items()} == {
+        "mq-broker": ["consumer lag exceeded on queue lot.dispatch"],
+        "cim-eap": ["lot track-in complete", "T3 timeout waiting S6F12 reply"],   # 最新的在前，不限等級（第一筆是 INFO）
+        "amhs-mcs": ["transfer job aborted: destination port occupied"],
+        "nobody": []}                                                               # 沒日誌的系統是空清單（快照記成靜默）
+    assert got["cim-eap"][1]["eqp_id"] == "EQP-ETCH-02"                             # 帶全部欄位，找候選鍵要用
+    assert victoria().sample([], *HOUR, 2) == {}
+
+
+def test_count_values_counts_words_in_messages_per_service_and_fills_zeros():
+    assert victoria().count_values(VALUES, SERVICES, *HOUR) == {
+        "S6F12": {"mq-broker": 0, "cim-eap": 2, "amhs-mcs": 0},
+        "lot.dispatch": {"mq-broker": 1, "cim-eap": 0, "amhs-mcs": 0},
+        "HSMS": {"mq-broker": 0, "cim-eap": 1, "amhs-mcs": 0},
+        "NOPE": {"mq-broker": 0, "cim-eap": 0, "amhs-mcs": 0}}
+    assert victoria().count_values([], SERVICES, *HOUR) == {}
+    assert victoria().count_values(["S6F12"], [], *HOUR) == {"S6F12": {}}
+
+
+@pytest.mark.skipif("sample" not in ES or "count_values" not in ES,
+                    reason="elasticsearch.json 還沒錄 sample／count_values：照 record_elasticsearch.py 開頭的環境重錄")
+def test_sample_and_count_values_give_the_same_answer_from_both_sources():
+    v = victoria()
+    a, b = es("sample").sample(SERVICES + ["nobody"], *HOUR, 2), v.sample(SERVICES + ["nobody"], *HOUR, 2)
+    assert {s: [essence(r) for r in rows] for s, rows in a.items()} == {s: [essence(r) for r in rows] for s, rows in b.items()}
+    assert es("count_values").count_values(VALUES, SERVICES, *HOUR) == v.count_values(VALUES, SERVICES, *HOUR)
