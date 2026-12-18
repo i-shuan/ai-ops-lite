@@ -51,9 +51,22 @@ def test_shared_key_edges_are_ordered_and_both_directions_merge():
     assert ontology.is_seen(ontology.MIN_SHARED_VALUES) and not ontology.is_seen(ontology.MIN_SHARED_VALUES - 1)
 
 
-def test_hosted_on_takes_the_first_host_field_of_each_row():
-    rows = {"web": [{"host.name": "h1", "s-ip": "10.0.0.1"}, {"s-ip": "10.0.0.2"}, {"message": "no host"}]}
-    assert ontology.hosted_on(rows) == {("web", "h1"): 1, ("web", "10.0.0.2"): 1}
+def test_hosted_on_takes_the_first_host_field_of_each_row_and_keeps_the_host_ips():
+    rows = {"web": [{"host.name": "h1", "s-ip": "10.0.0.1"}, {"s-ip": "10.0.0.2"}, {"message": "no host"},
+                    {"host.name": "h1", "host.ip": '["10.0.0.1","::ffff:10.0.0.9"]'}]}   # VictoriaLogs 把陣列存成 JSON 字串
+    assert ontology.hosted_on(rows) == {("web", "h1"): {"records": 2, "ips": ["10.0.0.1", "10.0.0.9"]},
+                                        ("web", "10.0.0.2"): {"records": 1, "ips": ["10.0.0.2"]}}
+
+
+def test_addresses_are_written_the_same_way_before_comparing():
+    assert [ontology.address(v) for v in ("10.0.0.5:51234", "[2001:db8::1]:443", "::FFFF:10.0.0.5", " HOST-01 ", "host-01:8080")] == \
+        ["10.0.0.5", "2001:db8::1", "10.0.0.5", "host-01", "host-01"]
+
+
+def test_ip_owners_maps_host_names_and_ips_to_every_service_living_there():
+    hosted = [{"a": "web", "b": "H1", "detail": {"ips": ["10.0.0.1"]}}, {"a": "api", "b": "h1", "detail": {"ips": ["10.0.0.1"]}},
+              {"a": "db", "b": "10.0.0.7", "detail": {}}]
+    assert ontology.ip_owners(hosted) == {"h1": {"web", "api"}, "10.0.0.1": {"web", "api"}, "10.0.0.7": {"db"}}
 
 
 def test_candidates_keep_values_in_memory_only_and_mark_structured_fields():

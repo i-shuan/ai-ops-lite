@@ -424,17 +424,17 @@ def one_of(section: dict[str, Any], key: str, default: str, choices: tuple[str, 
 
 
 def log_field_names(logs: dict[str, Any], logs_type: str) -> LogFields:
-    """logs.fields：日誌裡各個欄位叫什麼。service、level 兩種來源都有；time、message 只有 Elasticsearch 能設
-    （VictoriaLogs 的時間與訊息固定是 _time、_msg）。唯一可以留空的是 level：改用訊息文字挑錯誤日誌。"""
+    """logs.fields：日誌裡各個欄位叫什麼。service、level、client_address 兩種來源都有；time、message 只有 Elasticsearch 能設
+    （VictoriaLogs 的時間與訊息固定是 _time、_msg）。可以留空的是 level（改用訊息文字挑錯誤日誌）與 client_address（不學 access_log 關係）。"""
     raw = logs.get("fields") or {}
     if not isinstance(raw, dict):
         raise ConfigError("logs.fields 要是 欄位用途: 欄位名稱 的對照")
-    allowed = {"service", "level"} | ({"time", "message"} if logs_type == "elasticsearch" else set())
+    allowed = {"service", "level", "client_address"} | ({"time", "message"} if logs_type == "elasticsearch" else set())
     check_keys(raw, allowed, "logs.fields")
     values = {k: text(raw, k, getattr(LogFields(), k), "logs.fields.") for k in raw}
-    empty = [k for k, v in values.items() if not v and k != "level"]
+    empty = [k for k, v in values.items() if not v and k not in ("level", "client_address")]
     if empty:
-        raise ConfigError(f"logs.fields 的欄位名稱不能是空的（只有 level 可以留空）：{empty}")
+        raise ConfigError(f"logs.fields 的欄位名稱不能是空的（只有 level 可以留空；client_address 留空 = 不學 access_log 關係）：{empty}")
     return LogFields(**values)
 
 

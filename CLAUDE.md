@@ -23,7 +23,7 @@
 | **自動修復只認規則上的標籤** | 跑哪個修復流程只由告警規則上的 `aiops_remediation` 標籤決定（人事先寫好的）。**LLM 的推論不准觸發、也不准選擇修復流程**；只對還在響的告警、還沒結案的事故送；同一張事故、同一條告警、同一個流程只送一次；預設關閉。這幾條不准放寬 |
 | **沒有下游就佔位，不准假裝送了** | 出口沒設網址（或修復沒有 enabled）：不送，只把本來會送的內容記進 `deliveries` 表，註記上寫「佔位，沒有送出」。送出去的格式是這個專案自己定的，沒有跟真的系統對過之前，文件不准寫成已經整合 |
 | **LLM 的結論不准看起來像定論** | 註記第 2 行固定標 `[LLM 推論]` 或 `[未經分析]`；依據等級由程式判、不准往上調；LLM 不准產生網址、不准觸發或選擇修復。細則見下面「LLM 結論的規則」 |
-| **系統關係只准從看到的資料來** | 沒有手寫的 `edges`（使用者決定移除，2026-11-27）。關係只有六個來源（使用者決定從三個擴成六個，2026-12-18）：<br>• 存在 `observed_calls`（`src/graph.py`，標來源）：Trace 資料庫自己的 service graph（Tempo 的指標或 VictoriaTraces 的相依關係）、事故的呼叫鏈、錯誤日誌裡原樣提到的已知系統名稱、**存取日誌記錄的來源主機**（`access_log`：B 的存取日誌寫著請求來自 A 所在的主機，才算 A 呼叫 B）<br>• 存在 `ontology_edges`（Ontology 快照）：**`hosted_on`**（同一筆日誌同時有服務名稱與主機名稱）、**`shared_key`**（兩個服務的日誌共用同一種業務鍵的值；方向不明）<br>不准從「常常一起告警」或時間接近去推關係，也不准跨主機比時間先後去判方向。**合併事故的條件不准放寬**：兩個系統都在告警，而且這段時間它們之間有失敗的呼叫（那一段自己失敗才算）或一方的錯誤日誌指名另一方；只是平常有呼叫路徑不併；**`hosted_on`、`shared_key` 永遠不拿來合併**（`grouping.failing_links` 不收這兩種）。關係不算直接證據：只靠它被點名的系統，依據等級是推測；`hosted_on`、`shared_key` 一律是推測 |
+| **系統關係只准從看到的資料來** | 沒有手寫的 `edges`（使用者決定移除，2026-11-27）。關係只有六個來源（使用者決定從三個擴成六個，2026-12-18）：<br>• 存在 `observed_calls`（`src/graph.py`，標來源）：Trace 資料庫自己的 service graph（Tempo 的指標或 VictoriaTraces 的相依關係）、事故的呼叫鏈、錯誤日誌裡原樣提到的已知系統名稱、**存取日誌記錄的來源主機**（`access_log`：B 的存取日誌的 `client.address` 對到的主機只住著 A 一個系統，才算 A 呼叫 B；對到好幾個或對不到就不記，使用者決定，2026-12-18）<br>• 存在 `ontology_edges`（Ontology 快照）：**`hosted_on`**（同一筆日誌同時有服務名稱與主機名稱）、**`shared_key`**（兩個服務的日誌共用同一種業務鍵的值；方向不明）<br>不准從「常常一起告警」或時間接近去推關係，也不准跨主機比時間先後去判方向。**合併事故的條件不准放寬**：兩個系統都在告警，而且這段時間它們之間有失敗的呼叫（那一段自己失敗才算）或一方的錯誤日誌指名另一方；只是平常有呼叫路徑不併；**`hosted_on`、`shared_key`、`access_log` 永遠不拿來合併**（`grouping.failing_links` 只收這一輪即時看到的，不讀這三種）。關係不算直接證據：只靠它被點名的系統，依據等級是推測；`hosted_on`、`shared_key` 一律是推測 |
 | **資料源的缺口不在程式裡補** | 沒日誌、欄位對不上、時間戳錯，照實寫進證據的補充說明與文件的「已知限制」。格式差異只能用 `config.yaml` 的欄位對照吸收，不准寫業務特判 |
 | **設定只有一份 `config.yaml`** | 唯一的環境變數是 `AIOPS_CONFIG_FILE`。鍵名打錯、型別不對、必填沒填，啟動時直接報錯 |
 | **機密不進 Git** | Token、密碼只放 `config.yaml`／`secrets.values.yaml`（已被 `.gitignore` 排除）；Helm 用 Secret 掛載 |
@@ -49,7 +49,7 @@
 
 使用者決定，2026-12-18；要改先問。
 
-1. **只記看到的結構，不存原始值**：`ontology_edges` 存邊的種類、兩端、`detail`（欄位名稱、值的長相如 `AA999A`、包含比例）、`first_seen`、`last_seen`、`runs_seen`、`runs_both_active`；`ontology_runs` 存每次排程的時間窗、每個服務抽了幾筆、哪些服務查失敗。業務鍵的原始值算完比例就丟，不落地。`calls`／`mentions` 類的邊照舊寫 `observed_calls`，不另存一份。
+1. **只記看到的結構，不存原始值**：`ontology_edges` 存邊的種類、兩端、`detail`（欄位名稱、值的長相如 `AA999A`、包含比例；`hosted_on` 另存那台主機的 IP，是基礎設施的位址、不是業務鍵，使用者同意，2026-12-18）、`first_seen`、`last_seen`、`runs_seen`、`runs_both_active`；`ontology_runs` 存每次排程的時間窗、每個服務抽了幾筆、哪些服務查失敗。業務鍵的原始值算完比例就丟，不落地。`calls`／`mentions` 類的邊照舊寫 `observed_calls`，不另存一份。
 2. **存在 aiops-lite 自己的資料庫**：不寫 Elasticsearch 或任何外部儲存（寫入要另一個有寫入權的帳號，等於多一把 Token）。人看報告發現切錯（例如一個網址前綴混了兩個系統），回頭改收日誌那一層，**不准手改快照、不准加覆寫表**。
 3. **兩種數字分開**：抽幾筆、看多長的時間窗是**成本上限**，放 `config.yaml`，涵蓋了多少照實寫進 `ontology_runs`；「多像才算」的**判斷門檻**照第 99 節第 3 把尺不准新增。`log_inventory` 判角色的比例（`ONE_SHOT_SHARE` 等）是既有的判斷門檻，標「未驗證泛化」，上線前要拿真的現場日誌跑報告、人工對過一輪。
 4. **雜訊與過期靠事實淘汰，不刪資料**：只在一次排程看過的邊是「候選」，不同天的兩次排程都看到才算確立；一個服務在某次排程完全沒日誌就標「靜默」，它的邊凍結、不扣分；只在兩端都有日誌的排程才計分（`runs_seen / runs_both_active`）。事故當下照這個比例與 `last_seen` 排序，再用 `graph.prune` 的上限裁切，不加「低於多少就不用」的門檻。
@@ -90,7 +90,7 @@ tools/log_inventory.py（離線讀檔的入口：只 import src.ontology；src �
 | `src/grafana.py` | 解析 Webhook、Explore 網址（`explore_url`，純函式）、對 Grafana 的 HTTP（重試、錯誤訊息；重試後還是不通丟 `GrafanaUnreachable`：要對同一個來源連發很多條查詢的地方看到它就停，不准每一條都再等一次逾時）、資料源代理的通道（`Channel`／`DatasourceProxy`：代理路徑的前綴只寫在這裡）、指標查詢、註記 |
 | `src/logs.py` | 日誌來源的介面（`LogStore`）與兩種實作（VictoriaLogs、Elasticsearch）：同一組方法，回同一種形狀 |
 | `src/traces.py` | Trace 來源的介面（`TraceStore`）與兩種實作（VictoriaTraces、Tempo）：同一組方法，回同一種形狀（Jaeger 的） |
-| `src/graph.py` | 系統之間的關係。查詢與算術：讀 Tempo 的 service graph（含延遲邊列表：事故期間與事故前的請求量、失敗率、p95、平均）、從日誌找提到的系統（只提供事實，要不要合併由 `grouping.failing_links` 決定）；子圖裁切：`prune`（兩跳、排序、上限，純函式）。格式化給 LLM 在 `evidence.relation` |
+| `src/graph.py` | 系統之間的關係。查詢與算術：讀 Tempo 的 service graph（含延遲邊列表：事故期間與事故前的請求量、失敗率、p95、平均）、從日誌找提到的系統（只提供事實，要不要合併由 `grouping.failing_links` 決定）、存取日誌的來源位址對回呼叫端（`access_calls`，純函式，快照排程用）；子圖裁切：`prune`（兩跳、排序、上限，純函式）。格式化給 LLM 在 `evidence.relation` |
 | `src/times.py` | 時間的解析（RFC3339，小數秒到奈秒）與給 LLM、下游看的 UTC 格式（純函式）。要讀或寫這兩種時間就用它，不要各寫一份 |
 | `src/promql.py` | 時間窗（事故期間與事故前的基線，全部共用同一個定義）、PromQL 組裝、捨入與倍數（純函式，不連線） |
 | `src/grouping.py` | 收斂（純函式）：同實體合併、有連結的併成一張、併入進行中事故、結案；**哪些連結可以拿來合併的規則也在這裡**（`failing_links`） |

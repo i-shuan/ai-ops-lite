@@ -117,3 +117,44 @@ def test_listing_or_sampling_failure_finishes_the_run_without_scoring(db):
     run = snapshot.run(SETTINGS, now=NOW, logs=Down(), db=db)
     assert run["failed"] == {"*": "GrafanaUnreachable"} and run["edges_written"] == 0
     assert db.latest_run()["id"] == run["id"] and db.all_ontology_edges() == []
+
+
+def access_rows(day: datetime, *, gw_host: str = "host-01", gw_ip: str = "10.0.0.1", newcomer: bool = False) -> list[dict]:
+    """svc 的存取日誌寫著來源位址：gw 的主機 IP、一台跑兩個服務的主機、一台沒送日誌的負載平衡器。"""
+    out = []
+    for i in range(12):
+        t = stamp(day - timedelta(hours=1, minutes=i))
+        out += [{"_time": t, "_msg": "dispatch sent", "service.name": "gw", "host.name": gw_host, "host.ip": gw_ip},
+                {"_time": t, "_msg": "GET /home 200", "service.name": "web", "host.name": "host-03", "host.ip": "10.0.0.3"},
+                {"_time": t, "_msg": "GET /api 200", "service.name": "api", "host.name": "host-03", "host.ip": "10.0.0.3"},
+                {"_time": t, "_msg": "POST /recipe 200", "service.name": "svc", "host.name": "host-02", "host.ip": "10.0.0.2",
+                 "client.address": ["10.0.0.1:50123", "10.0.0.3", "10.9.9.9", "10.0.0.2"][i % 4]}]
+        if newcomer:
+            out.append({"_time": t, "_msg": "batch start", "service.name": "batch", "host.name": "host-01", "host.ip": "10.0.0.1"})
+    return out
+
+
+def test_access_logs_become_calls_only_when_the_source_address_has_exactly_one_owner(db):
+    run = snapshot.run(SETTINGS, now=NOW, logs=store(access_rows(NOW)), db=db)
+    calls = db.calls_touching(["svc"], NOW, SETTINGS.graph_retention_days, 50)
+    assert [(c["caller"], c["callee"], c["source"]) for c in calls] == [("gw", "svc", "access_log")]
+    assert run["access_log"] == {"svc": {"matched": 3, "self": 3, "ambiguous": 3, "no_owner": 3}}
+    assert db.latest_run()["access_log"] == run["access_log"]
+    hosted = {e["a"]: e["detail"]["ips"] for e in db.all_ontology_edges() if e["kind"] == "hosted_on"}
+    assert hosted["gw"] == ["10.0.0.1"]                                   # 主機 IP 記在 hosted_on 的 detail
+    assert not any("client.address" in e["key"] for e in db.all_ontology_edges())   # 來源位址不當業務鍵
+
+
+def test_a_service_that_moved_hosts_no_longer_owns_its_old_address(db):
+    snapshot.run(SETTINGS, now=NOW, logs=store(access_rows(NOW)), db=db)
+    next_day = NOW + timedelta(days=1)
+    # gw 搬到 host-05；舊的 10.0.0.1 現在住著 batch。用最新看到的主機，所以 10.0.0.1 只對到 batch，不會變成「分不出是誰」
+    snapshot.run(SETTINGS, now=next_day, logs=store(access_rows(next_day, gw_host="host-05", gw_ip="10.0.0.5", newcomer=True)), db=db)
+    calls = {(c["caller"], c["source"]): c["times"] for c in db.calls_touching(["svc"], next_day, SETTINGS.graph_retention_days, 50)}
+    assert calls == {("gw", "access_log"): 1, ("batch", "access_log"): 1}
+
+
+def test_access_log_learning_is_off_without_the_field_or_with_relations_turned_off(db):
+    for settings in (replace(SETTINGS, log_fields=LogFields(client_address="")), replace(SETTINGS, graph_retention_days=0)):
+        run = snapshot.run(settings, now=NOW, logs=store(access_rows(NOW)), db=db)
+        assert run["access_log"] == {} and db.calls_touching(["svc"], NOW, 30, 50) == []

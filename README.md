@@ -82,6 +82,7 @@ Grafana 告警規則 ──Webhook──▶ aiops-lite ──Editor Token 經 Gr
 | service graph | Tempo：誰呼叫誰、請求數、失敗數、延遲（沒埋點的資料庫、訊息佇列的消費者也在）。VictoriaTraces：只有誰呼叫誰 |
 | 呼叫鏈 | 撈到的 Trace 裡的父子關係；訊息佇列的連結接法（消費端另開一條 Trace）也接得起來，一條最多追 3 條 |
 | 錯誤日誌 | 某個系統的錯誤訊息原樣提到另一個已知系統的名稱（比前兩種弱，方向不一定是呼叫） |
+| 存取日誌（`access_log`） | B 的存取日誌寫著請求來源位址（`client.address`），那個位址**只住著 A 一個系統**（Ontology 快照的 `hosted_on` 記下的主機名稱與 `host.ip`），就記 A 呼叫 B。由每天的快照排程學，不在事故的一輪裡學；**不拿來合併事故** |
 
 - **方向**：一般呼叫是「被呼叫的出問題會影響呼叫它的」；經訊息佇列的反過來（發送端出問題會影響消費端）。
 - **給 LLM 的範圍**：兩跳（直接連到告警系統的，加上那些鄰居自己連到的），最多 20 條。排序只是算術：一跳的在前；同一跳照延遲變成基線的
@@ -310,6 +311,9 @@ Elasticsearch 用 `logs.fields.time`、`logs.fields.message` 對照。
 | `log.level` | **必要** | 一律大寫：`ERROR`、`WARN`、`INFO`（另可用 `FATAL`、`CRITICAL`） |
 | `message` | **必要** | 原始訊息。VictoriaLogs 寫入時用 `_msg_field=message`；Elasticsearch 要是 text 型別 |
 | `eqp_id`、`lot_id`、`carrier_id` | 有就填 | 機台、批號、載具；寫法要固定（`EQP-CVD-07` 與 `eqp-cvd-07` 會被當成兩台） |
+| `host.name` | 共用主機必要 | 產生這筆日誌的主機名稱。Ontology 快照靠它記「這個系統住哪台主機」（`hosted_on`） |
+| `host.ip` | 有存取日誌時必要 | 這台主機自己的 IP（可以是陣列）。別的系統的存取日誌寫的是 IP，要靠它對回這個系統 |
+| `client.address` | 存取日誌有就填 | 請求的來源位址（IIS 的 `c-ip`、nginx 的 `$remote_addr`）：直接連進來的那一端，不是 `X-Forwarded-For`。名稱不同用 `logs.fields.client_address` 對照 |
 | `trace_id` | IT 服務有就填 | 小寫十六進位，跟 Trace 資料庫的編號一樣；兩個方向都用（日誌 → 呼叫鏈、呼叫鏈 → 同一個請求的日誌） |
 | `error_type`、`queue`、`queue_depth`、`transfer_seconds`… | 選用 | 給 Grafana 規則算數用 |
 
@@ -366,7 +370,8 @@ aiops-lite 這一端要的是下面幾件事。非標準的 TCP／Socket 協定�
 
 `config.yaml` 的 `metrics.queries` 加查詢（`$service` 會換成系統名稱），最多 20 條；只做算術，沒有門檻。NaN 與無限大的點丟掉。
 指標上要有 `service` 標籤，值等於告警的系統名稱，`$service` 才代得進去。
-IIS Access Log 轉成的指標只能當「每個站台各自的走勢」（請求量、5xx 比例、耗時），**不會**變成系統之間的關係：Access Log 只有來源 IP，沒有呼叫方的系統名稱，而關係只從 Trace、呼叫鏈、錯誤日誌指名學（第 5 節）。
+IIS Access Log 轉成的指標只能當「每個站台各自的走勢」（請求量、5xx 比例、耗時）。Access Log 本身也送進日誌資料庫、把 `c-ip` 改名成 `client.address`、`s-ip` 改名成 `host.ip` 的話，
+Ontology 快照會拿來源 IP 對回呼叫端的系統，學成 `access_log` 關係（第 5 節）；呼叫端自己的日誌也要寫 `host.ip`，不然對不回去。
 
 ```yaml
 metrics:
@@ -587,7 +592,12 @@ s11 的答案鍵 2026-11-28 改過（使用者決定）：原本只認 `MariaDb`
 - **送給 LLM 的日誌沒有遮罩**：敏感資訊要在產生端去識別化，或用公司內部的模型。
 - 只收 Grafana 自己判斷的告警：外部系統判斷完推出來的（Zabbix、Nagios、Alertmanager、Email）經不了 Grafana，要先變成 Grafana 查得到的資料再寫規則（第 9 節）。
 - 沒有 Trace、日誌也沒提到別人的系統，不會跟任何人併；剛上線、又沒有 service graph 時關係圖是空的；從日誌學只認得已經看過的系統名稱。
-- 系統之間的關係只從 Trace、呼叫鏈、錯誤日誌指名學：IIS Access Log 這類只有來源 IP 的資料學不到。學關係只在有新告警的輪次；30 天沒再看到就清掉。
+- 系統之間的關係從 Trace、呼叫鏈、錯誤日誌指名學（有新告警的輪次），加上存取日誌的來源位址（每天的快照排程）；30 天沒再看到就清掉。
+- 存取日誌的來源位址對不回系統時不記關係，只把筆數寫進 `ontology_runs.access_log`：
+  - **一台主機跑好幾個服務**（同一個 IP 對到好幾個系統）：分不出是哪一個呼叫的（`ambiguous`）。
+  - **經過負載平衡器或反向代理**：來源位址是它們的。它們自己有送日誌就記成「代理 → 被呼叫端」，沒有就對不到（`no_owner`）；不讀 `X-Forwarded-For` 去猜原本的呼叫端。
+  - **呼叫端沒寫 `host.ip`**、或寫主機名稱但存取日誌寫 IP：不查 DNS、不補網域，對不到。
+  - 呼叫端換了主機：用最新一次排程看到的主機；那次沒日誌的系統用上次記下的。
 - Trace 上呼叫的對象（`peer.service`，沒有就是 `server.address`）寫成 FQDN 或 IP 時，跟系統名稱對不上，關係圖上會多出那個名稱的節點，也合不起來；程式不做名稱對照。
 - Webhook 被拒（401 Token 不對、400 內容看不懂）時 Grafana 不重送、直接丟掉那批告警：aiops-lite 會印 WARNING，但告警已經漏了，要回 Grafana 修。
 - 只認同一個 Grafana 組織、一個副本；Tempo 收到 Trace 後要 8～40 秒才搜得到（用編號取則立刻取得到）。

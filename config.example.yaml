@@ -54,6 +54,7 @@ logs:                                    # 整段可以不寫：沒設 datasourc
     #                                      # 會誤撈（見 README.md 第 9 節「日誌」）；其他欄位不能留空
     # time: "@timestamp"                 # 只有 elasticsearch 能設（VictoriaLogs 的時間與訊息固定是 _time、_msg）
     # message: message                   # 只有 elasticsearch 能設
+    # client_address: client.address     # 存取日誌的請求來源位址（IIS 的 c-ip）；Ontology 快照拿它學「誰呼叫誰」（access_log）。"" = 不學
   # extra_filter: '{namespace="factory"}'  # 只有 victorialogs：加在每一條查詢最前面的 LogsQL 條件，只看某一部分的日誌
   # index: "factory-logs-*"              # 只有 elasticsearch：要查的索引；不寫 = "*"
   # error_levels: [ERROR, error, Error, FATAL, fatal, CRITICAL, critical]   # 日誌等級是這些值才算錯誤（大小寫不同要分開列）

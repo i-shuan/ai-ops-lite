@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 import statistics
@@ -497,7 +498,9 @@ def analyse(sources: list[Source]) -> dict[str, Any]:
 # 不新增「多像才算」的數字（CLAUDE.md 第 99 節第 3 把尺）。業務鍵的值只在記憶體裡算比例，不進回傳的邊（Ontology 快照的規則 1）。
 
 ROW_INTERNAL = ("_stream", "_stream_id")   # VictoriaLogs 每一列都帶、不是日誌內容的鍵
-HOST_ORDER = ("host.name", "hostname", "host", "s-computername", "host.ip", "s-ip")   # 一筆有好幾個主機欄位時取第一個
+HOST_NAME_FIELDS = ("host.name", "hostname", "host", "s-computername")
+HOST_IP_FIELDS = ("host.ip", "s-ip")   # 主機自己的 IP（IIS 的 s-ip 是伺服器端的 IP）
+HOST_ORDER = HOST_NAME_FIELDS + HOST_IP_FIELDS   # 一筆有好幾個主機欄位時，邊的另一端取第一個；IP 另外記進 detail.ips
 KEY_ROLES = ("請求／交易編號", "流程物件", "流程物件（只在這個來源）", "資源", "識別碼（沒有時間，分不出壽命）")   # 像業務鍵的角色
 MESSAGE_KEY = "_msg"   # 邊的一端是「訊息文字」時，key 裡那一端寫這個
 
@@ -515,15 +518,58 @@ def sources_from_rows(rows_by_service: dict[str, list[dict[str, Any]]], skip: It
     return out
 
 
-def hosted_on(rows_by_service: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, str], int]:
-    """(系統, 主機) → 這次抽到的列裡有幾筆同時寫著兩者。沒有主機欄位的列不算。"""
-    out: Counter = Counter()
+def _values(raw: Any) -> list[str]:
+    """一個欄位的值可能是一個、一串（Elasticsearch 的陣列），或 VictoriaLogs 存成的 JSON 陣列字串。"""
+    if raw in (None, ""):
+        return []
+    if isinstance(raw, str) and raw.startswith("["):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return [raw]
+    return [str(v) for v in raw if v not in (None, "")] if isinstance(raw, list) else [str(raw)]
+
+
+def address(value: str) -> str:
+    """位址寫成同一種樣子才比得起來：IP 去掉連接埠、IPv6 包的中括號、IPv4 對映的 ::ffff: 前綴，寫成標準形式；
+    不是 IP 的（主機名稱）只轉小寫。不查 DNS、不把短名稱補成完整網域（對不上就是對不上）。"""
+    text = value.strip().lower()
+    host = text
+    if text.startswith("[") and "]" in text:                      # [::1]:443
+        host = text[1:text.index("]")]
+    elif text.count(":") == 1:                                    # 10.0.0.5:51234、host-01:8080
+        host = text.split(":")[0]
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return str(mapped or ip)
+
+
+def hosted_on(rows_by_service: dict[str, list[dict[str, Any]]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """(系統, 主機) → {"records": 這次抽到的列裡有幾筆同時寫著兩者, "ips": 這些列寫的主機 IP}。沒有主機欄位的列不算。
+    主機取 HOST_ORDER 的第一個；有主機名稱又有 IP 時，IP 記進 ips（存取日誌的來源 IP 要靠它對回系統，見 ip_owners）。"""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
     for service, rows in rows_by_service.items():
         for row in rows:
-            host = next((str(row[k]) for k in HOST_ORDER if row.get(k) not in (None, "")), "")
-            if host:
-                out[(service, host)] += 1
-    return dict(out)
+            host = next((v for k in HOST_ORDER for v in _values(row.get(k))[:1]), "")
+            if not host:
+                continue
+            seen = out.setdefault((service, host), {"records": 0, "ips": set()})
+            seen["records"] += 1
+            seen["ips"] |= {address(v) for k in HOST_IP_FIELDS for v in _values(row.get(k))}
+    return {key: {"records": v["records"], "ips": sorted(v["ips"])} for key, v in out.items()}
+
+
+def ip_owners(hosted: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """位址 → 住在那裡的系統。hosted 是 hosted_on 邊（a＝系統、b＝主機、detail.ips）；主機名稱與它的 IP 都算這台主機的位址。
+    同一個位址對到好幾個系統是常態（一台主機跑好幾個服務），由呼叫的人決定怎麼處理，這裡照實給。"""
+    out: dict[str, set[str]] = {}
+    for edge in hosted:
+        for where in {address(edge["b"])} | {address(ip) for ip in (edge.get("detail") or {}).get("ips", [])}:
+            out.setdefault(where, set()).add(edge["a"])
+    return out
 
 
 def candidates(sources: list[Source], structured: dict[str, set[str]], *, max_keys: int, max_values: int) -> list[dict[str, Any]]:

@@ -4,10 +4,12 @@
   1. 列出時間窗內有日誌的系統（LogStore.services），每個系統各抽最新的幾筆原文（LogStore.sample）
      抽到 0 筆的系統是「靜默」：它的邊這次不計分（凍結）
   2. hosted_on：同一筆日誌同時寫著系統與主機
-  3. shared_key：ontology.candidates 從抽樣裡挑出像業務鍵的欄位與它的值，拿去別的系統精確反查（LogStore.count_values）：
+  3. access_log：存取日誌的來源位址（logs.fields.client_address）用 hosted_on 對回系統，只有對到唯一一個系統才記
+     「A 呼叫 B」，寫進 observed_calls（graph.access_calls；對不到、對到好幾個的筆數寫進 ontology_runs.access_log）
+  4. shared_key：ontology.candidates 從抽樣裡挑出像業務鍵的欄位與它的值，拿去別的系統精確反查（LogStore.count_values）：
        結構化欄位 → 別的系統同名欄位的值要完全一樣；再到其他系統的訊息文字裡找
      共用的值夠多（ontology.is_seen）就算這次看到；比例照實記下
-  4. ontology.score_run 計分（只有兩端都有日誌、而且真的比到的邊才動分母），寫進 ontology_edges；這次的涵蓋寫進 ontology_runs
+  5. ontology.score_run 計分（只有兩端都有日誌、而且真的比到的邊才動分母），寫進 ontology_edges；這次的涵蓋寫進 ontology_runs
 
 業務鍵的值只在記憶體裡（CLAUDE.md 第 1 節 Ontology 快照的規則 1）。查詢失敗不讓整次失敗：失敗的系統記進 failed、它的邊不計分；
 遇到 GrafanaUnreachable 就不再對這個來源發查詢（不每一條都再等一次逾時），已經比完的照寫。
@@ -19,7 +21,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from src import ontology
+from src import graph, ontology
 from src.config import ConfigError, Settings
 from src.db import Database
 from src.grafana import Grafana, GrafanaError, GrafanaUnreachable
@@ -43,7 +45,7 @@ def run(settings: Settings, *, now: datetime, logs: Any, db: Database) -> dict[s
         rows = logs.sample(services, start, now, settings.ontology_sample_size) if services else {}
     except GrafanaError as e:
         log.error("列系統或抽樣失敗，這次不計分：%s", e)
-        return _finish(db, run_id, start, now, sampled={}, silent=[], failed={"*": type(e).__name__}, edges_written=0)
+        return _finish(db, run_id, start, now, sampled={}, silent=[], failed={"*": type(e).__name__}, edges_written=0, access_log={})
     for service in services:
         sampled[service] = len(rows.get(service, []))
     silent = [s for s in services if not sampled[s]]
@@ -54,12 +56,14 @@ def run(settings: Settings, *, now: datetime, logs: Any, db: Database) -> dict[s
 
     observed: list[dict[str, Any]] = []
     evaluated: set[tuple[str, str, str, str]] = set()
-    for (service, host), records in ontology.hosted_on(active_rows).items():
-        observed.append({"kind": "hosted_on", "a": service, "b": host, "key": "", "detail": {"records": records}})
+    for (service, host), detail in ontology.hosted_on(active_rows).items():
+        observed.append({"kind": "hosted_on", "a": service, "b": host, "key": "", "detail": detail})
     evaluated |= {ontology.edge_id(e) for e in existing if e["kind"] == "hosted_on" and e["a"] in active}
 
     fields = settings.log_fields
-    sources = ontology.sources_from_rows(active_rows, skip=(fields.service, fields.time, fields.message))
+    access_log = _access_log(settings, db, now, active_rows, observed, existing, active)
+    skip = (fields.service, fields.time, fields.message, fields.client_address)   # 來源位址不當業務鍵（同一台電腦連很多系統不代表它們有關）
+    sources = ontology.sources_from_rows(active_rows, skip=[f for f in skip if f])
     candidates = ontology.candidates(sources, structured, max_keys=settings.ontology_max_keys,
                                      max_values=settings.ontology_max_values_per_key)
     unreachable = False
@@ -94,7 +98,23 @@ def run(settings: Settings, *, now: datetime, logs: Any, db: Database) -> dict[s
 
     rows_to_write = ontology.score_run(existing, observed, evaluated, now)
     edges_written = db.upsert_ontology_edges(rows_to_write, run_id)
-    return _finish(db, run_id, start, now, sampled=sampled, silent=silent, failed=failed, edges_written=edges_written)
+    return _finish(db, run_id, start, now, sampled=sampled, silent=silent, failed=failed, edges_written=edges_written,
+                   access_log=access_log)
+
+
+def _access_log(settings: Settings, db: Database, now: datetime, active_rows: dict[str, list[dict[str, Any]]],
+                observed: list[dict[str, Any]], existing: list[dict[str, Any]], active: list[str]) -> dict[str, dict[str, int]]:
+    """存取日誌 → observed_calls（source＝access_log）。位址對回系統用「最新看到的」hosted_on：
+    這次有日誌的系統用這次看到的主機（搬走的舊主機不算），這次靜默的系統用上次記下的。回傳每個被呼叫端的涵蓋筆數。"""
+    field = settings.log_fields.client_address
+    if not field or not settings.graph_retention_days:   # 沒設欄位，或關係整個關掉（traces.graph_retention_days: 0）
+        return {}
+    hosted = [e for e in observed if e["kind"] == "hosted_on"] + \
+        [e for e in existing if e["kind"] == "hosted_on" and e["a"] not in active]
+    pairs, coverage = graph.access_calls(active_rows, ontology.ip_owners(hosted), field)
+    if pairs:
+        db.record_calls(pairs, "access_log", now, settings.graph_retention_days)
+    return coverage
 
 
 def _finish(db: Database, run_id: int, start: datetime, now: datetime, **result: Any) -> dict[str, Any]:

@@ -320,3 +320,11 @@ def test_services_and_field_counts_give_the_same_answer_from_both_sources():
     assert es("services").services(*HOUR, 10) == v.services(*HOUR, 10)
     assert es("count_values_field").count_values(["LOT24A0031", "LOT-NOPE"], SERVICES, *HOUR, field="lot_id") == \
         v.count_values(["LOT24A0031", "LOT-NOPE"], SERVICES, *HOUR, field="lot_id")
+
+
+def test_the_access_log_source_address_field_can_be_renamed_or_turned_off_for_both_sources():
+    assert Settings.from_dict(MINIMAL).log_fields.client_address == "client.address"
+    for logs_type in ("victorialogs", "elasticsearch"):
+        for name in ("c-ip", ""):
+            s = Settings.from_dict({**MINIMAL, "logs": {"type": logs_type, "fields": {"client_address": name}}})
+            assert s.log_fields.client_address == name

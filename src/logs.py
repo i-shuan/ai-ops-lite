@@ -40,6 +40,7 @@ class LogFields:
     level: str = "log.level"   # "" = 日誌沒有等級欄位：改用訊息文字裡的等級字樣挑錯誤日誌
     time: str = "@timestamp"
     message: str = "message"
+    client_address: str = "client.address"   # 存取日誌的請求來源位址；只有 Ontology 快照用（graph.access_calls）。"" = 不學 access_log 關係
 
 
 def _level_words(levels: tuple[str, ...]) -> list[str]:

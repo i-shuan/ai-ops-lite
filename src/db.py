@@ -126,6 +126,7 @@ ontology_runs = sa.Table(
     sa.Column("silent", sa.Text, nullable=False, default="[]"),   # JSON：這次沒日誌的服務（它的邊這次不計分）
     sa.Column("failed", sa.Text, nullable=False, default="{}"),   # JSON：{服務: 例外名稱}
     sa.Column("edges_written", sa.Integer, nullable=False, default=0),
+    sa.Column("access_log", sa.Text, nullable=False, default="{}"),  # JSON：{被呼叫端: {matched, self, ambiguous, no_owner 各幾筆}}
 )
 
 EDGE_FIELDS = ("kind", "a", "b", "key", "detail", "first_seen", "last_seen", "runs_seen", "runs_both_active")
@@ -324,19 +325,19 @@ class Database:
                 started_at=now, window_start=window_start, window_end=window_end)).inserted_primary_key[0]
 
     def finish_run(self, run_id: int, *, sampled: dict[str, int], silent: list[str], failed: dict[str, str],
-                   edges_written: int, now: datetime) -> None:
+                   edges_written: int, now: datetime, access_log: dict[str, dict[str, int]] | None = None) -> None:
         with self.engine.begin() as conn:
             conn.execute(sa.update(ontology_runs).where(ontology_runs.c.id == run_id).values(
                 finished_at=now, sampled=json.dumps(sampled, ensure_ascii=False, sort_keys=True),
                 silent=json.dumps(sorted(silent), ensure_ascii=False), failed=json.dumps(failed, ensure_ascii=False, sort_keys=True),
-                edges_written=edges_written))
+                edges_written=edges_written, access_log=json.dumps(access_log or {}, ensure_ascii=False, sort_keys=True)))
 
     @staticmethod
     def _run(r: Any) -> dict[str, Any]:
         return {"id": r["id"], "started_at": _iso(r["started_at"]), "finished_at": _iso(r["finished_at"]),
                 "window_start": _iso(r["window_start"]), "window_end": _iso(r["window_end"]),
                 "sampled": json.loads(r["sampled"]), "silent": json.loads(r["silent"]), "failed": json.loads(r["failed"]),
-                "edges_written": r["edges_written"]}
+                "edges_written": r["edges_written"], "access_log": json.loads(r["access_log"] or "{}")}
 
     def latest_run(self) -> dict[str, Any] | None:
         """最後一次有寫完的排程（finished_at 不是空的）；一次都沒有 = None。"""

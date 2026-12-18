@@ -82,7 +82,8 @@
 | `failed` | JSON | `{"svc-c": "GrafanaUnreachable"}` |
 | `edges_written` | Integer | |
 
-`observed_calls`：不改表，`source` 多一個值 `access_log`。
+`observed_calls`：不改表，`source` 多一個值 `access_log`。`ontology_runs` 多一欄 `access_log`（JSON：每個被呼叫端的來源位址
+對到唯一系統 `matched`／自己 `self`／好幾個系統 `ambiguous`／對不到 `no_owner` 各幾筆）。
 
 ---
 
@@ -126,6 +127,26 @@ def run(settings: Settings, *, now: datetime, logs: LogStore, db: Database) -> d
 每個候選：別的系統有同名欄位的用 `count_values(field=…)`，其餘系統比對訊息文字 → `ontology.shared_key_edge`／`is_seen` →
 `ontology.score_run` → `db.upsert_ontology_edges` → `db.finish_run`。
 「分母」只在兩端都有日誌、而且這次真的比到時才加：沒排進候選、查詢失敗、靜默都不動（凍結）。
+
+### `access_log`（第 5 步）—— 已實作
+
+欄位定案：請求來源位址叫 **`client.address`**（OpenTelemetry 的命名，跟 `service.name`、`host.name` 同一套；IIS 的 `c-ip` 由收集端改名），
+主機自己的 IP 叫 **`host.ip`**（IIS 的 `s-ip`）。使用者決定，2026-12-18。
+
+```python
+# src/ontology.py
+def address(value: str) -> str                                   # IP 去連接埠／中括號／::ffff:、寫成標準形式；主機名稱轉小寫；不查 DNS
+def hosted_on(rows_by_service) -> dict[(系統, 主機), {"records": int, "ips": list[str]}]   # 主機名稱之外，順便記這台主機的 IP
+def ip_owners(hosted_edges) -> dict[位址, set[系統]]                 # 主機名稱與它的 IP 都算這台主機的位址
+# src/graph.py
+def access_calls(rows_by_service, owners, field) -> (pairs, coverage)   # 位址只對到一個系統、而且不是自己，才算呼叫
+```
+
+- **IP 對不上主機名稱**：`hosted_on` 的 `detail.ips` 記下同一筆日誌的 `host.ip`，`ip_owners` 讓主機名稱和 IP 都指回同一批系統。呼叫端沒寫 `host.ip` 就對不到（資料缺口，不查 DNS 補）。
+- **一個 IP 住好幾個系統**：分不出是誰呼叫的，**不記**，筆數寫進 `ontology_runs.access_log` 的 `ambiguous`。不是門檻，是「對不準就不猜」（R3）。
+- **負載平衡器／代理**：`client.address` 是直接連進來的那一端。代理自己有送日誌就記成「代理 → 被呼叫端」（這是真的），否則 `no_owner`；不讀 `X-Forwarded-For`。
+- **主機搬家**：用最新看到的主機（這次有日誌的系統只看這次的主機），舊 IP 不會留在對照裡造成誤判。
+- **不進合併**：寫進 `observed_calls` 只給事故當線索（`calls_touching`）；`grouping.failing_links` 只收這一輪即時看到的，讀不到它（R2）。
 
 ### `src/db.py` —— 已實作（#66）
 
@@ -205,7 +226,8 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 2. `LogStore.sample`、`count_values`（兩種來源＋錄樣本）。
 3. 資料表與 `db` 方法。
 4. `src/snapshot.py`＋設定鍵＋Helm CronJob。**到這步先對現場日誌出報告人工核對**（`log_inventory` 判角色的比例未驗證泛化），事故流程還不動。
-5. `access_log`：README 第 9 節加「請求來源 IP」欄位、`LogFields` 跟著加、`graph.py` 寫 `observed_calls`。
+5. `access_log`：README 第 9 節加 `host.name`、`host.ip`、`client.address`，`LogFields.client_address`，`hosted_on` 記主機 IP，
+   `graph.access_calls` 在快照排程裡寫 `observed_calls`。—— 已實作（第 5 步，見第 3 節）
 6. 事故端：`neighbors`、`absence`、`grade` 上限、`failing_links` 鎖死測試；前後跑 `eval`。
 7. 收尾：個案放 `eval/scenarios.py` 的 heldout；README 第 5、6、13、14 節。
 
@@ -218,4 +240,3 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 | 變更事件（`event.kind=change`）與「事故前最近一次變更隔幾秒」 | 使用者還沒放行統一欄位加 `event.kind`；沒有資料來源前不寫程式 |
 | 分析前讀知識庫 | 要先改 CLAUDE.md「查資料只有一把 Grafana Editor Token」 |
 | `access_log` 以外的方向判定 | R3：沒有結構化來源就是方向不明 |
-| 請求來源 IP 的欄位名稱 | 未定；第 5 步開工前要定 |
