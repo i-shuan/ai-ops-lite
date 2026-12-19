@@ -333,7 +333,7 @@ Elasticsearch 用 `logs.fields.time`、`logs.fields.message` 對照。
 | 自己寫的純文字檔 | 不用 | 同上，正規表示式照實際格式寫 | 通常沒有 trace id |
 
 收集端扛得掉的：拆欄位、補統一的系統名稱、欄位改名、等級寫法統一。扛不掉的：訊息內容本身（原本只印 `Error` 的，收集端也變不出原因）。
-repo 只有 Fluent Bit 的範例：三個系統的範例（CIM、AMHS、MQ，實測過），加上兩份通用參考範例（`iis-w3c.yaml`：照網址路徑前綴拆 `service.name`、`c-ip` 改名 `client.address`；`app-text.yaml`：多行合併、等級統一大寫、抽 `lot_id`、補主機與時區；**沒有用 Fluent Bit 實測過**）。平台只提供欄位規範與參考範例，各系統照自己的日誌改。沒有 Alloy 的範例；任何收集器都可以，進到資料庫後欄位對得上就好。
+repo 只有 Fluent Bit 的範例：三個系統的範例（CIM、AMHS、MQ，實測過），加上兩份通用參考範例（`iis-w3c.yaml`：照網址路徑前綴拆 `service.name`、`c-ip` 改名 `client.address`；`app-text.yaml`：多行合併、等級統一大寫、抽 `lot_id`、補主機與時區；用 Fluent Bit 5.2.0 實測過，Windows 版沒測）。平台只提供欄位規範與參考範例，各系統照自己的日誌改。沒有 Alloy 的範例；任何收集器都可以，進到資料庫後欄位對得上就好。
 
 ### 沒有 Trace 時
 

@@ -1,7 +1,7 @@
 # Ontology 快照：實作規格（對照 `aiops-lite-IPO.pptx`）
 
 > **讀法**：看 `docs/aiops-lite-IPO.pptx`（一頁：上半 Offline 離線排程、下半 Inline 告警觸發）對流程，讀這份寫程式。
-> **狀態**：第 1～5 步已實作（#64～#69）。事故端（原本的第 6 步）**改成第 9 節的草案**（2026-12-19）。盤點結論已回：順序 6.1 收集端參考範例（已寫，未實測）→ 6.2 查證範圍 → 6.4 缺席證據，6.3 變更證據凍結；第 3 節「事故端」與第 4 節保留原設計當對照。
+> **狀態**：第 1～5 步已實作（#64～#69）。事故端（原本的第 6 步）**改成第 9 節的草案**（2026-12-19）。盤點結論已回：順序 6.1 收集端參考範例（已實測）→ 6.2 查證範圍 → 6.4 缺席證據，6.3 變更證據凍結；第 3 節「事故端」與第 4 節保留原設計當對照。
 > 這份跟 `CLAUDE.md` 衝突時以 `CLAUDE.md` 為準，並回報衝突，不要自己挑一邊。
 > 數字標「起始值」的都是成本上限或預設值，未驗證泛化；要改先問。
 
@@ -344,7 +344,7 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 **邊界**（使用者決定，2026-12-19）：平台提供「資料契約＋通用參考範例」，各系統團隊照範例改自己的設定；平台不寫哪個系統的正規表示式或對照表。範例：
 - `deploy/fluent-bit/iis-w3c.yaml`：照 `cs-uri-stem` 路徑前綴拆 `service.name`（Lua 對照表，對不到記成 `iis-unmapped`）、`c-ip`→`client.address`、`s-ip`→`host.ip`、補 `host.name`；W3C 的時間是 UTC，不設時區偏移；照狀態碼給等級是註解掉的選配段，預設 `INFO`。
 - `deploy/fluent-bit/app-text.yaml`：多行合併（以時間開頭的行是新紀錄）、等級統一大寫（`Result[ERROR]`、`[Warning]` 都拆得出來）、照檔案路徑補 `service.name`（一個系統一個 input）、補 `host.name`／`host.ip`、時區偏移、Lua 抽 `lot_id`。
-- 兩份都**沒有用 Fluent Bit 實測**（本機沒有）：YAML 讀得進來、正規表示式用 Python 對假樣本跑過，Lua 沒跑過。
+- 兩份都用 **Fluent Bit 5.2.0（Linux 容器）＋ VictoriaLogs v1.17.0 實測過**（2026-12-19，假資料、CRLF 換行）：系統名稱拆得對、對不到的記成 `iis-unmapped`、多行合併、等級統一（`Result[ERROR]`、`[Warning]`→`WARN`）、`lot_id`、兩邊時區對到同一秒、寫進 VictoriaLogs 的欄位都對。實測抓到一個問題已修：tail 開了 multiline 之後 `key` 設定沒有作用，整筆在 `log` 欄位，要先拆再改名成 `message`。沒測過 Windows 版 Fluent Bit（路徑寫法、`${COMPUTERNAME}`）。
 - **存取日誌只留契約欄位、`message` 改成短的一行**（`iis-w3c.yaml`）：2026-12-19 用 `src/ontology.py` 模擬同一台 IIS 上的兩個系統，
   原始整行當訊息、留著 User-Agent 與帳號時，快照把帳號、User-Agent 選成候選業務鍵（同一台主機的每個系統值都一樣 → 會學成假的 `shared_key`）；
   換成「方法 路徑 狀態碼 耗時」的短訊息、拿掉那些欄位後一個候選都不剩。這是 README 第 9 節「`message` 放原始訊息」的例外，只用在存取日誌；

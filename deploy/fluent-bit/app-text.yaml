@@ -15,7 +15,8 @@
 # **兩個系統抽出來的 lot_id 寫法要一模一樣**（大小寫、前綴、後綴）。aiops-lite 的 Ontology 快照用「值完全相同」比對兩邊有沒有共用同一批號；
 # 一邊寫 AB1234、另一邊寫 AB1234.4 就比不到。後綴算不算批號，要兩邊的團隊先講好，在這裡統一。
 #
-# **沒有實測過**（2026-12-19 寫的時候本機沒有 Fluent Bit）。需要支援 YAML 設定、multiline、Lua 行內程式（code）的版本；其他範例用 Fluent Bit 5.2.0 測過。
+# 用 Fluent Bit 5.2.0（Linux 容器）＋ VictoriaLogs v1.17.0 實測過（2026-12-19，本機、假資料）：欄位、時區、寫進 VictoriaLogs 都對。
+# 沒測過的：Windows 版 Fluent Bit（路徑寫法、${COMPUTERNAME}）。需要支援 YAML 設定、multiline、Lua 行內程式（code）的版本。
 # 啟動：fluent-bit -c app-text.yaml
 
 service:
@@ -50,8 +51,7 @@ pipeline:
     - name: tail
       tag: app.app-a
       path: D:\logs\AppA\*.log
-      key: message
-      multiline.parser: app_multiline
+      multiline.parser: app_multiline   # 開了 multiline，tail 一律把整筆放在 log 欄位（key 設定沒有作用），下面再改名成 message
       db: C:\fluent-bit\app-a.db
       read_from_head: false
       skip_long_lines: on
@@ -60,8 +60,7 @@ pipeline:
     - name: tail
       tag: app.app-b
       path: D:\logs\AppB\*.log
-      key: message
-      multiline.parser: app_multiline
+      multiline.parser: app_multiline   # 開了 multiline，tail 一律把整筆放在 log 欄位（key 設定沒有作用），下面再改名成 message
       db: C:\fluent-bit\app-b.db
       read_from_head: false
       skip_long_lines: on
@@ -69,13 +68,18 @@ pipeline:
       refresh_interval: 10
 
   filters:
-    # 拆時間與等級，保留合併後的整筆原文當 message（含例外那幾行）
+    # 拆時間與等級，保留合併後的整筆原文（含例外那幾行）
     - name: parser
       match: app.*
-      key_name: message
+      key_name: log
       parser: app_text
       reserve_data: on
       preserve_key: on
+
+    # 整筆原文改名成 message（統一欄位規範的必要欄位）
+    - name: modify
+      match: app.*
+      rename: log message
 
     # service.name：名稱要跟 Grafana 告警規則的 service 標籤完全一樣
     - name: modify

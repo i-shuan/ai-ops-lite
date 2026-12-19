@@ -12,7 +12,8 @@
 # 另外留 uri_stem、status、time_taken 給 Grafana 規則算數。其他欄位（User-Agent、帳號…）刻意丟掉，原因見 Lua 那一段。
 # 只拆欄位、改名、補欄位；不算次數、不判斷異常（那是 Grafana 規則的事）。
 #
-# **沒有實測過**（2026-12-19 寫的時候本機沒有 Fluent Bit）。需要支援 YAML 設定、multiline、Lua 行內程式（code）的版本；其他範例用 Fluent Bit 5.2.0 測過。
+# 用 Fluent Bit 5.2.0（Linux 容器）＋ VictoriaLogs v1.17.0 實測過（2026-12-19，本機、假資料）：欄位、時區、寫進 VictoriaLogs 都對。
+# 沒測過的：Windows 版 Fluent Bit（路徑寫法、${COMPUTERNAME}）。需要支援 YAML 設定、multiline、Lua 行內程式（code）的版本。
 # 啟動（Windows 版 Fluent Bit）：fluent-bit.exe -c iis-w3c.yaml
 
 service:
