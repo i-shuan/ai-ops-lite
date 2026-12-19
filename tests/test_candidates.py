@@ -323,11 +323,41 @@ def test_each_step_carries_its_own_suggestion_written_right_after_it():
 
 def test_a_suggestion_that_names_equipment_not_in_the_evidence_is_dropped_but_the_step_stays():
     ev = field_evidence("Cannot connect to MariaDb at db-host:3306")
-    answer = with_actions("重啟機台 EQP-LITHO-11", "確認 db-host:3306 的連線")
+    # 2026-12-19 起「重啟」本身就會被清掉（只准唯讀）：這裡改用唯讀的寫法，只測識別碼這一關
+    answer = with_actions("確認機台 EQP-LITHO-11 的狀態", "確認 db-host:3306 的連線")
     summary, steps = rca.read_answer(answer, ev)
     assert summary and [(s["source"], s["action"]) for s in steps] == [("MariaDb", ""), ("instana-agent", "確認 db-host:3306 的連線")]
     _s, steps = rca.read_answer(answer, ev, id_pattern="")              # 關掉樣式檢查就不擋
-    assert steps[0]["action"] == "重啟機台 EQP-LITHO-11"
+    assert steps[0]["action"] == "確認機台 EQP-LITHO-11 的狀態"
+
+
+# ── 建議只准唯讀：確認、查詢、轉交角色可以；變更系統的動作或指令一律清掉那一步的建議（使用者決定，2026-12-19）──
+
+def test_a_suggestion_that_changes_the_system_is_dropped_but_the_step_and_its_analysis_stay():
+    ev = field_evidence("Cannot connect to MariaDb at db-host:3306")
+    for change in ("依 SOP 重啟 consumer", "重新啟動 MariaDb", "執行退版到上一版", "請 DBA 評估擴充連線池", "修改設定把逾時調大",
+                   "回收 IIS 應用程式集區", "刪除卡住的暫存檔", "Restart-Service MariaDB", "iisreset /noforce",
+                   "kubectl rollout undo deploy/db", "kubectl delete pod db-0", "systemctl restart mariadb", "net stop MSSQLSERVER",
+                   "DROP TABLE tmp_lock", "kill -9 4242",
+                   # 只擋指示句（2026-12-19）：子句開頭、或「請／執行／先／再／就／依 SOP／把／將…」後面接變更詞
+                   "確認 lot.dispatch 有沒有消費者，沒有就重啟消費者", "先確認佇列深度，再回收應用程式集區", "確認後重啟 lot-gw",
+                   "把 lot-gw 退版到上一版", "Restart MariaDB 之後觀察", "必要時擴容 lot-gw", "建議回收 IIS 集區"):
+        _s, steps = rca.read_answer(with_actions(change, "確認 db-host:3306 的連線"), ev)
+        assert [(s["source"], s["action"]) for s in steps] == [("MariaDb", ""), ("instana-agent", "確認 db-host:3306 的連線")], change
+        assert steps[0]["reason"] == "日誌寫 Cannot connect to MariaDb"          # 分析照留
+        assert "→ 建議" not in report.chain_text(steps).splitlines()[0]
+
+
+def test_read_only_checks_and_handing_over_to_a_role_are_kept():
+    ev = field_evidence("Cannot connect to MariaDb at db-host:3306")
+    for keep in ("請 DBA 確認連線池狀態", "通知 AP 團隊檢視近期變更", "查看 Pod 的 restarts 次數與事件",
+                 "用 kubectl get pods 確認 db 是否 Running", "確認 db-host:3306 有沒有在聽連線",
+                 # 提到過去的事件或紀錄、要人去確認的：放行（12/15 那種「退版＋回收」的情境最需要這種建議）
+                 "確認 23:12 的定期回收與 09:43 退版是否有關聯", "查看 IIS 應用程式集區的回收紀錄",
+                 "確認重啟前後的錯誤次數有沒有變化", "請 DBA 確認 23:12 回收後的連線數", "確認 DELETE /api/lot 的回應碼",
+                 "檢查 kill switch 是否開著", "確認 drop 掉的封包數", "請 AP 團隊說明 14 小時前的退版內容"):
+        _s, steps = rca.read_answer(with_actions(keep), ev)
+        assert steps[0]["action"] == keep, keep
 
 
 def test_the_old_separate_list_of_next_steps_is_no_longer_read():
@@ -340,6 +370,7 @@ def test_the_old_separate_list_of_next_steps_is_no_longer_read():
 
 def test_the_prompt_asks_for_concrete_reasons_and_a_concrete_suggestion_per_step():
     for part in ("action", "一句話", "唯讀查詢", "轉交角色", "暫時不用動", "不編造未出現的系統、識別碼或指令",
+                 "不寫任何變更動作或指令", "照 SOP 的也不寫",                      # 2026-12-19 使用者決定：建議只准唯讀
                  "完整保留英文錯誤原文",
                  "只能寫證據裡原樣出現的名稱", "不要提 aiops-lite 缺哪些資料來源", "不要寫幾點幾分的時間"):   # 2026-12-02 使用者把整份提示詞換成這個短版；後兩句是評估失敗後補的
         assert part in rca.SYSTEM_PROMPT
