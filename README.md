@@ -101,6 +101,22 @@ Grafana 告警規則 ──Webhook──▶ aiops-lite ──Editor Token 經 Gr
 
   沒有直方圖、延遲查詢失敗、VictoriaTraces：只剩請求數與失敗數，不擋分析。每張事故分析時多 12 次指標查詢。
 - **關係不算直接證據**：只因為在關係邊上被點名的系統，依據等級是「推測」（見第 7 節）。
+- **人工覆寫檔（`ontology-overrides.yaml`，放 Git）**：補冷啟動、月跑批次還沒學到的關係（`pin`），或緊急擋掉學錯的假邊（`block`）。
+  資料庫照舊只存自動學的、照舊禁止手改；覆寫檔**每一輪重讀**，讀的時候疊上去（自動學到的 − `block` ＋ `pin`）。
+  只影響查證範圍（提示詞第 2 節的關係、陪查鄰居、缺席比對），**永遠不拿來合併事故**；只靠 `pin` 拉進來的系統等級最多推測，
+  提示詞照實寫「這是人寫的」。格式（未知的鍵、缺 `reason`、`pin` 缺 `added_at` 都是格式錯，錯一處整份這一輪不套用）：
+  ```yaml
+  block:
+    - {type: shared_key, services: [svc-a, svc-b], reason: 兩邊都印出預設值 NONE 造成假邊}   # calls 也可以：兩個方向都擋
+  pin:
+    - {type: calls, caller: line-ctl, callee: new-pack-svc, reason: 還沒接 Trace, added_at: 2026-12-19}
+    - type: shared_key
+      services: [line-ctl, new-pack-svc]
+      fields: {line-ctl: lot_id, new-pack-svc: batch_no}   # 缺席比對要知道兩邊各查哪個欄位
+      reason: 新系統上線冷啟動
+      added_at: 2026-12-19
+  ```
+  `hosted_on` 不開放覆寫。`pin` 不會過期：每天的快照在 `ontology_runs.overrides` 列出「已經自動學到、可以刪的 `pin`」與「對不到東西的 `block`」，要人回頭清。
 - **同輪防風暴（附掛）**：同一輪裡，系統全被另一張事故的陪查範圍涵蓋的事故，不另外查日誌、問 LLM，第 2 行寫
   「[未經分析] 已納入同一輪事故 X 的分析」（`incidents.attached_to`）。事故照樣各自一張、告警不丟；成員變了或 X 結案就解除、照常分析。
   代價是刻意接受的：同一個 debounce 窗裡相鄰的系統剛好獨立壞掉，會被附掛（`docs/IPO-spec.md` 第 9.11 節 D，R2 唯一的例外）。
@@ -435,6 +451,7 @@ metrics:
 | `outputs.incident_api.*`、`outputs.remediation.*`、`outputs.rag.*` | 空、`enabled: false` | 三個出口；沒設 = 佔位（`rag` 設了也還不送） |
 | `debounce_seconds`、`followup_seconds`、`close_after_seconds` | 60、60、300 | 等多久開始分析、多久續跑、安靜多久結案 |
 | `timezone`、`log_level` | `Asia/Taipei`、`INFO` | `DEBUG` 會記下送給 LLM 的內容與原始回應 |
+| `ontology.overrides_file` | 空的（沒有覆寫） | 人工覆寫檔 `ontology-overrides.yaml` 的路徑（第 5 節）。每一輪重讀；讀不到或格式錯那一輪不套用、狀態 degraded。Helm 用 `ontology.overrides` 放內容 |
 | `ontology.window_hours`、`ontology.sample_size`、`ontology.max_keys`、`ontology.max_values_per_key` | 24、2000、20、50 | Ontology 快照（`python -m src.snapshot`，Helm 的 CronJob）：看多長、每個系統抽幾筆、最多幾個候選鍵、每個鍵反查幾個值。全部是成本上限（未驗證泛化） |
 
 刻意不開放設定的內部常數（都是版面或查詢量的上限，沒有判斷門檻，多數**未驗證泛化**）：因果鏈最多 4 步、別的解釋最多 2 個、依據等級的判定規則（三級，見第 7 節）、最後一筆錯誤往回找 24 小時且最多 5 個系統、一種錯誤最多列 5 個會變的數字、

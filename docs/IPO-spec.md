@@ -534,7 +534,7 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 - **事故前的窗也壞了**：問題在事故前的窗就已經開始（下游早就死了、告警很晚才響），基準跟著變低，結果是漏報。可以改成「事故前的窗基準太低時，退回用離線比例」，但那又把不同尺度的數字拿來比，最小版先不做。
 
 
-### 9.11 草案：主機改成節點標籤、人工覆寫檔、同輪上色（A、D 已實作；B 還沒）
+### 9.11 草案：主機改成節點標籤、人工覆寫檔、同輪上色（A、B、D 已實作）
 
 > 2026-12-19。LLM 遮罩與合規交給 AI Gateway 之後，aiops-lite 本體剩這幾件。**使用者 2026-12-19 全部同意**：B 改寫 CLAUDE.md 第 3 節的「無手寫邊」，D 在 R2 記明「同輪防風暴例外」（兩處都已寫進 CLAUDE.md 與本文件第 1 節的表）。
 
@@ -574,6 +574,15 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
   - 覆寫檔**每一輪開始時重讀**，不用重啟，也沒有跨輪狀態。路徑寫在 `config.yaml` 的 `ontology.overrides_file`，空的＝沒有覆寫。
   - **坑**：ConfigMap 用 `subPath` 掛載的話，檔案永遠不會更新，要整個目錄掛。kubelet 同步大約要一分鐘，所以緊急封鎖不是秒級。
 - **CLAUDE.md 第 3 節改寫**：「無手寫邊」改成「手寫只准寫在 `ontology-overrides.yaml`（`pin`／`block`），只影響查證範圍、永不合併；資料庫照舊禁手改」。
+- **實作時的取捨（`feat/overrides-9.11b`）**：
+  - 疊合放在 `src/overrides.py`（跟 `ontology` 同層，純函式），不是 `graph.overlay`：解析、格式檢查、疊合、回頭清單放一起。
+  - 只疊在 `main.relations_for`（呼叫關係）與 `db.ontology_neighbors`（`shared_key`）讀出來的東西上。`observe`／`failing_links` 不讀，也不寫進 `observed_calls`。
+  - 只靠 `pin` 補上的呼叫關係 `source` 是 `manual`；已經學到的那幾列留著、加 `pinned`（`reason`、`added_at`）。`shared_key` 的 `pin` 視同確立，via 帶 `pinned`。
+  - **同一對又 `pin` 又 `block`：`block` 優先**（止血是緊急的那一方）。
+  - 回頭清單：`pin` 要等自動學到**而且確立**才列成可以刪；`block` 只要對得到任何一條（候選也算）就不是過期的。寫在 `ontology_runs.overrides`；格式錯寫 `{"error": ...}`。
+  - 提示詞只有出現人工釘的關係時，第 2 節與第 3n 節各多一句；沒有時一字不差。
+  - Helm：`ontology.overrides` 放覆寫檔的內容，產生自己的 ConfigMap，服務與快照都整個目錄掛在 `/etc/aiops-overrides`；不算進重啟的 checksum。
+  - **日誌沙盒沒接**：沙盒的事故重播照舊不讀覆寫檔。
 
 **C. 每輪分析上限：不做（使用者 2026-12-19 決定）**
 - 告警風暴只靠 D。圖上互不相連的大量孤島同時告警（網路、DNS 掛掉），D 消不掉，程式內**不設上限、不排隊**，由基礎設施層扛：調大 `healthcheck.stuck_seconds`。

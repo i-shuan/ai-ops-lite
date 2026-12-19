@@ -46,7 +46,14 @@ spec:
             failureThreshold: 3
           volumeMounts:
             - {name: config, mountPath: /etc/aiops, readOnly: true}
+            {{- if .Values.ontology.overrides }}
+            - {name: overrides, mountPath: /etc/aiops-overrides, readOnly: true}   # 整個目錄：subPath 掛的檔案不會更新
+            {{- end }}
           resources: {{ toJson .Values.resources }}
       volumes:
         - name: config
           secret: {secretName: {{ .Release.Name }}-config, defaultMode: 0440}
+        {{- if .Values.ontology.overrides }}
+        - name: overrides
+          configMap: {name: {{ .Release.Name }}-ontology-overrides}
+        {{- end }}

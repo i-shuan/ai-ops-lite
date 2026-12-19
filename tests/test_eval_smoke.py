@@ -50,7 +50,8 @@ def test_every_scenario_still_builds_evidence_and_a_prompt(fake, scenario):
     store = VictoriaLogs(grafana, "vl-uid", fields, '{dataset="smoke"}')
     evidence, overview = evalrun.build_evidence(scenario, grafana, store, NOW, SETTINGS)   # 收斂不成一張事故會丟 AssertionError
     assert sorted({a["system"] for a in evidence["anomalies"]}) == sorted({service for service, *_ in scenario["alerts"]})
-    assert len(evidence["edges"]) == len(scenario["edges"])                               # 案例的關係都轉得進證據
+    pinned = [p for p in (scenario.get("overrides") or {}).get("pin", []) if p["type"] == "calls"]
+    assert len(evidence["edges"]) == len(scenario["edges"]) + len(pinned)                 # 案例的關係（含覆寫檔 pin 的）都轉得進證據
     assert overview.startswith("已有的證據｜")
     assert "【1. 本次收斂的告警" in rca.build_prompt(evidence, overview)
 

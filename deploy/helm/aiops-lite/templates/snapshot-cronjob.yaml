@@ -28,8 +28,15 @@ spec:
               securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
               volumeMounts:
                 - {name: config, mountPath: /etc/aiops, readOnly: true}
+                {{- if .Values.ontology.overrides }}
+                - {name: overrides, mountPath: /etc/aiops-overrides, readOnly: true}
+                {{- end }}
               resources: {{ toJson .Values.ontology.resources }}
           volumes:
             - name: config
               secret: {secretName: {{ .Release.Name }}-config, defaultMode: 0440}
+            {{- if .Values.ontology.overrides }}
+            - name: overrides
+              configMap: {name: {{ .Release.Name }}-ontology-overrides}
+            {{- end }}
 {{- end }}
