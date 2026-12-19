@@ -79,6 +79,7 @@ class Settings:
     ontology_sample_size: int = 2000           # 每個系統抽幾筆原文
     ontology_max_keys: int = 20                # 每個系統最多幾個候選業務鍵拿去反查
     ontology_max_values_per_key: int = 50      # 每個候選鍵最多拿幾個值去反查
+    ontology_overrides_file: str = ""          # 人工覆寫檔 ontology-overrides.yaml 的路徑（src/overrides.py）；空的 = 沒有覆寫。每一輪重讀
 
     @classmethod
     def load(cls, path: str | None = None) -> "Settings":
@@ -231,6 +232,7 @@ FIELDS: tuple[tuple[str, str, str | None, str, Any, Any], ...] = (
     ("ontology_sample_size", "ontology", "sample_size", INT, 100, 50000),
     ("ontology_max_keys", "ontology", "max_keys", INT, 1, 200),
     ("ontology_max_values_per_key", "ontology", "max_values_per_key", INT, 1, 500),
+    ("ontology_overrides_file", "ontology", "overrides_file", TEXT, None, None),
     *((key, "", key, INT, TIMING_MINIMUM[key], None) for key in TIMING_DEFAULTS),
 )
 # 區段照這個順序檢查鍵名（第一個寫錯的先報）。outputs 由 output_options 自己檢查（它的子區段比較深）

@@ -139,4 +139,5 @@ close_after_seconds: 300                 # 成員告警全部 resolved 之後，
 #   sample_size: 2000                    # 每個系統抽幾筆原文（100～50000）
 #   max_keys: 20                         # 每個系統最多幾個候選業務鍵拿去反查（1～200）
 #   max_values_per_key: 50               # 每個候選鍵最多拿幾個值去反查（1～500）
+#   overrides_file: /etc/aiops-overrides/ontology-overrides.yaml   # 人工覆寫檔（pin／block，README 第 5 節）；空的 = 沒有。每一輪重讀
 #                                        # 以上全部是成本上限、不是判斷門檻；涵蓋了多少寫進資料庫的 ontology_runs 表

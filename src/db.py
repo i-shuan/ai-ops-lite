@@ -128,6 +128,7 @@ ontology_runs = sa.Table(
     sa.Column("failed", sa.Text, nullable=False, default="{}"),   # JSON：{服務: 例外名稱}
     sa.Column("edges_written", sa.Integer, nullable=False, default=0),
     sa.Column("access_log", sa.Text, nullable=False, default="{}"),  # JSON：{被呼叫端: {matched, self, ambiguous, no_owner 各幾筆}}
+    sa.Column("overrides", sa.Text),   # JSON：人工覆寫檔的回頭清單 {pins_learned, blocks_unmatched} 或 {error}（src/overrides.review）；NULL＝沒設覆寫檔
 )
 
 EDGE_FIELDS = ("kind", "a", "b", "key", "detail", "first_seen", "last_seen", "runs_seen", "runs_both_active")
@@ -303,6 +304,11 @@ class Database:
                                                          last_seen=now, times=1))
             conn.execute(sa.delete(calls).where(calls.c.last_seen < now - timedelta(days=retention_days)))
 
+    def call_pairs(self) -> list[tuple[str, str]]:
+        """observed_calls 裡全部的 (caller, callee)，不分來源（快照對覆寫檔的 pin 有沒有已經學到）。"""
+        with self.engine.connect() as conn:
+            return sorted({(r[0], r[1]) for r in conn.execute(sa.select(calls.c.caller, calls.c.callee))})
+
     def calls_touching(self, services: list[str], now: datetime, retention_days: int, limit: int) -> list[dict[str, Any]]:
         """跟這些系統有關（它呼叫別人、或別人呼叫它）、而且還沒過期的關係，最近看到的在前。"""
         with self.engine.connect() as conn:
@@ -328,19 +334,22 @@ class Database:
                 started_at=now, window_start=window_start, window_end=window_end)).inserted_primary_key[0]
 
     def finish_run(self, run_id: int, *, sampled: dict[str, int], silent: list[str], failed: dict[str, str],
-                   edges_written: int, now: datetime, access_log: dict[str, dict[str, int]] | None = None) -> None:
+                   edges_written: int, now: datetime, access_log: dict[str, dict[str, int]] | None = None,
+                   overrides: dict[str, Any] | None = None) -> None:
         with self.engine.begin() as conn:
             conn.execute(sa.update(ontology_runs).where(ontology_runs.c.id == run_id).values(
                 finished_at=now, sampled=json.dumps(sampled, ensure_ascii=False, sort_keys=True),
                 silent=json.dumps(sorted(silent), ensure_ascii=False), failed=json.dumps(failed, ensure_ascii=False, sort_keys=True),
-                edges_written=edges_written, access_log=json.dumps(access_log or {}, ensure_ascii=False, sort_keys=True)))
+                edges_written=edges_written, access_log=json.dumps(access_log or {}, ensure_ascii=False, sort_keys=True),
+                overrides=None if overrides is None else json.dumps(overrides, ensure_ascii=False, sort_keys=True)))
 
     @staticmethod
     def _run(r: Any) -> dict[str, Any]:
         return {"id": r["id"], "started_at": _iso(r["started_at"]), "finished_at": _iso(r["finished_at"]),
                 "window_start": _iso(r["window_start"]), "window_end": _iso(r["window_end"]),
                 "sampled": json.loads(r["sampled"]), "silent": json.loads(r["silent"]), "failed": json.loads(r["failed"]),
-                "edges_written": r["edges_written"], "access_log": json.loads(r["access_log"] or "{}")}
+                "edges_written": r["edges_written"], "access_log": json.loads(r["access_log"] or "{}"),
+                "overrides": json.loads(r["overrides"]) if r["overrides"] else None}
 
     def latest_run(self) -> dict[str, Any] | None:
         """最後一次有寫完的排程（finished_at 不是空的）；一次都沒有 = None。"""

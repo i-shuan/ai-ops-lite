@@ -83,6 +83,10 @@ logLevel: INFO
 # schedule 留空 = 不部署。抽多少的上限寫在 extraConfig 的 ontology 區段（見 config.example.yaml）。
 ontology:
   schedule: "0 3 * * *"    # cron 格式，叢集的時區（多半是 UTC）
+  # 人工覆寫檔 ontology-overrides.yaml 的內容（pin／block，格式見 src/overrides.py、README 第 5 節）。留空 = 沒有覆寫。
+  # 放進自己的 ConfigMap、整個目錄掛載（不用 subPath，不然檔案永遠不會更新）；不算進重啟的 checksum：
+  # 服務每一輪重讀，kubelet 同步大約一分鐘，所以緊急 block 不是秒級。格式錯那一輪不套用、狀態 degraded。
+  overrides: ""
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 1Gi}

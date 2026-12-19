@@ -31,7 +31,7 @@ from dataclasses import replace
 
 from eval.scenarios import HELD_OUT, SCENARIOS
 from src import evidence as gather
-from src import graph, report
+from src import graph, overrides, report
 from src import rca
 from src.grafana import Grafana
 from src.logs import Elasticsearch, LogFields, VictoriaLogs
@@ -124,6 +124,10 @@ def build_evidence(scenario: dict, grafana: Grafana, store, now: datetime, setti
     seen = {"first_seen": (now - timedelta(days=2)).isoformat(), "last_seen": (now - timedelta(days=1)).isoformat(),
             "runs_seen": 2, "runs_both_active": 2}
     onto = [{**seen, "key": "", "detail": {}, **e} for e in scenario.get("ontology", [])]
+    # 案例的 overrides 是人工覆寫檔的內容（src/overrides.py 的格式）：收斂成事故之後才疊上去，跟服務一樣只影響查證範圍（R2）
+    hand = overrides.parse(scenario.get("overrides"))
+    edges = overrides.calls(hand, incident.services, edges)
+    onto = overrides.ontology_edges(hand, incident.services, onto)
     neighbors, cut = graph.scope(incident.services, edges, onto, settings.evidence.max_neighbors)
     systems = list(incident.services) + [n["system"] for n in neighbors]
     evidence = gather.collect_evidence(incident, edges, grafana, logs=store, id_fields=list(settings.id_fields), now=now, limits=settings.evidence,
