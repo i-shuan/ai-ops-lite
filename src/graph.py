@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Any
 
 from src import promql
-from src.ontology import address
+from src.ontology import address, status
 from src.grafana import DatasourceProxy, Grafana, GrafanaError
 from src.promql import MAX_RANGE_MINUTES, Window
 
@@ -207,6 +207,56 @@ def prune(first: list[dict[str, Any]], second: list[dict[str, Any]], live: list[
     growth = lambda e: e.get("p95_ratio", e.get("avg_ratio"))
     order = sorted(range(len(out)), key=lambda i: (out[i]["hops"], growth(out[i]) is None, -(growth(out[i]) or 0), i))
     return [out[i] for i in order][:limit]
+
+
+
+# ── 查證範圍（IPO-spec 第 9.2 節）：告警主體之外，還要順便查哪幾個沒有告警的系統 ──
+
+def scope(members: list[str], relations: list[dict[str, Any]], ontology_edges: list[dict[str, Any]],
+          limit: int) -> tuple[list[dict[str, Any]], int]:
+    """純函式。挑出「陪查鄰居」：跟告警系統有關係、自己沒有告警的系統，回傳 (鄰居, 被上限截掉幾個)。
+    relations 是 prune 的結果（db.calls_touching 的列：caller、callee、source）；評估案例的列沒有 source，記成 observed。
+    有一端是告警系統的邊，另一端是一跳；其餘的邊上、還不是一跳的系統是兩跳。ontology_edges 是 db.ontology_neighbors 的結果，**只用確立的**
+    （不同天看過兩次，ontology.status）：候選的邊還可能是雜訊，不拿來擴大查詢。
+    排序：呼叫關係一跳 → 兩跳 → shared_key → hosted_on，同一種照傳進來的順序。hosted_on 排最後：一台主機掛十幾個系統時，
+    同主機的多半無關，排最後就先被上限截掉（不另設 hosted_on 專用的上限）。每個鄰居帶 via：被拉進來的所有原因。
+    只決定「要不要順便查」，不拿來合併事故（R2：grouping.failing_links 不讀這裡），也不代表它跟這次有關。
+    limit 是查詢量的上限（logs.max_neighbors）；0 = 不查鄰居。"""
+    if limit <= 0:
+        return [], 0
+    inside = set(members)
+    found: dict[str, dict[str, Any]] = {}
+
+    def add(name: str, rank: int, via: dict[str, Any]) -> None:
+        if not name or name in inside:
+            return
+        item = found.setdefault(name, {"system": name, "rank": rank, "via": []})
+        item["rank"] = min(item["rank"], rank)
+        if via not in item["via"]:
+            item["via"].append(via)
+
+    # 跳數照「這條邊有沒有碰到告警系統」算，不讀列上的 hops：兩跳那條邊靠近告警系統的那一端已經是一跳的鄰居，不再多記一個兩跳的原因
+    touching = [row for row in relations if row["caller"] in inside or row["callee"] in inside]
+    for row in touching:
+        for name in (row["caller"], row["callee"]):
+            add(name, 0, {"source": row.get("source") or "observed", "hops": 1})
+    one_hop = set(found)
+    for row in relations:
+        if row not in touching:
+            for name in (row["caller"], row["callee"]):
+                if name not in one_hop:
+                    add(name, 1, {"source": row.get("source") or "observed", "hops": 2})
+    for edge in ontology_edges:
+        if status(edge) != "確立":
+            continue
+        if edge["kind"] == "shared_key" and (edge["a"] in inside or edge["b"] in inside):
+            for name in (edge["a"], edge["b"]):
+                add(name, 2, {"source": "shared_key", "key": edge.get("key") or ""})
+        elif edge["kind"] == "hosted_on":
+            add(edge["a"], 3, {"source": "hosted_on", "host": edge["b"]})
+    ordered = sorted(found.values(), key=lambda item: item["rank"])   # sorted 是穩定的：同一種照傳進來的順序
+    kept = [{"system": item["system"], "via": item["via"]} for item in ordered[:limit]]
+    return kept, max(0, len(ordered) - limit)
 
 
 def access_calls(rows_by_service: dict[str, list[dict[str, Any]]], owners: dict[str, set[str]],

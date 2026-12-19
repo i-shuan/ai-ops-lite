@@ -213,6 +213,7 @@ FIELDS: tuple[tuple[str, str, str | None, str, Any, Any], ...] = (
     ("evidence.max_log_patterns", "llm", "max_log_patterns", INT, 0, 20),
     ("evidence.warn_levels", "logs", "warn_levels", SPECIAL, None, None),
     ("evidence.max_warn_patterns", "llm", "max_warn_patterns", INT, 0, 20),
+    ("evidence.max_neighbors", "logs", "max_neighbors", INT, 0, 20),
     ("labels", "labels", None, SPECIAL, None, None),
     ("tz", "", "timezone", SPECIAL, None, None),
     ("log_level", "", "log_level", SPECIAL, None, None),

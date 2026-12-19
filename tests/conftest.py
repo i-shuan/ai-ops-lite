@@ -144,8 +144,10 @@ class FakeGrafana:
 
     @property
     def error_searches(self) -> int:
-        """撈錯誤日誌的次數（= 做了幾次證據收集）：search_errors 是唯一用「最新的在前」排序的查詢。"""
-        return len(self.queries("sort by (_time) desc"))
+        """撈錯誤日誌的次數（= 做了幾次證據收集）：告警系統的 search_errors 是唯一用「最新的在前」排序、又連警告一起撈的查詢。
+        陪查鄰居（2026-12-19 加的）也用 search_errors，但只撈錯誤、不撈警告，所以不算在這裡（數的是收集證據的次數，不是查詢次數）。
+        測試把警告關掉（warn_levels=()、max_warn_patterns=0）時這個數字會是 0，要另外數。"""
+        return len([q for q in self.queries("sort by (_time) desc") if '"WARN"' in q])
 
     def query_range(self, query: str) -> httpx.Response:
         """指標資料源的代理：回 Grafana 13.0.7 + VictoriaMetrics v1.110.0 實際錄下來的回應（序列來自 RabbitMQ 3.12.1）

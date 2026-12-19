@@ -253,7 +253,7 @@ def test_without_any_trace_the_other_packs_still_make_a_complete_evidence_set():
     inc, edges, metrics = no_trace_case(fake)
     g = Grafana("http://grafana.test", "t", transport=fake.transport, retries=0)
     ev = gather.collect_evidence(inc, edges, g, logs=VictoriaLogs(g, "vl", LogFields()), traces=None, id_fields=["lot_id"], now=NOW, metrics=metrics)
-    assert ev["sources"] == {"logs": "ok", "call_chains": "off", "metrics": "ok"} and ev["call_chains"] == []
+    assert ev["sources"] == {"logs": "ok", "call_chains": "off", "metrics": "ok", "neighbors": "off"} and ev["call_chains"] == []
     assert [e.get("p95_ratio") for e in ev["edges"]] == [32.75, 43.3]                # 延遲邊原樣進證據
     assert ev["error_patterns"][0]["new"] and ev["warnings"] and ev["timelines"]
     assert any(r.get("minutes_before_window") for r in ev["last_errors"])              # mq-broker 三小時前的錯誤找得到
@@ -276,7 +276,7 @@ def test_logs_timing_out_and_traces_failing_while_the_service_graph_works_is_rep
         return fake.handle(request)
     g = Grafana("http://grafana.test", "t", transport=httpx.MockTransport(broken), retries=2, retry_backoff_seconds=0.0)
     ev = gather.collect_evidence(inc, edges, g, logs=VictoriaLogs(g, "vl", LogFields()), traces=VictoriaTraces(g, "vt"), id_fields=[], now=NOW)
-    assert ev["sources"] == {"logs": "failed", "call_chains": "failed", "metrics": "off"} and len(ev["edges"]) == 2
+    assert ev["sources"] == {"logs": "failed", "call_chains": "failed", "metrics": "off", "neighbors": "off"} and len(ev["edges"]) == 2
     groups = report.overview(ev, LogFields(), ERROR_LEVELS)
     assert [name for name, _why in groups["failed"]] == ["日誌", "呼叫鏈"] and groups["missing"] == []
     assert any("關係邊" in line for line in groups["have"])
