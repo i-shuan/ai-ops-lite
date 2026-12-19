@@ -14,8 +14,8 @@
 - **建議只准唯讀**：可寫查詢確認或轉交角色評估；**嚴禁任何變更動作/指令**（含「依 SOP 重啟」）。具體變更指令（`iisreset`、`kubectl delete/rollout`、`DROP TABLE`…）一律擋；中文變更詞只擋指示語氣（句首或「請／執行／直接／先／再／就／依 SOP／把／將」之後），提到過去事件或紀錄的唯讀確認放行（`rca.changes_system`）。命中或含未知識別碼時，只清該步建議、保留分析。
 
 ## 3. 關係與 Ontology 快照（異動須先問）
-- **關係來源**：僅限 `observed_calls`（service graph、事故呼叫鏈、錯誤日誌指名、`access_log` 單一宿主）與 `ontology_edges`（`hosted_on`、`shared_key`）；無手寫邊。
-- **合併與快照**：`grouping.failing_links` 僅用當輪失敗呼叫或錯誤指名，**`hosted_on`/`shared_key`/`access_log` 永不拿來合併**，單靠關係點名一律為推測。快照只存結構與比例、**業務鍵原始值絕不落地**；切錯改收集端，禁手改快照。不同天看 2 次才確立；缺席分三種（找到／有其他日誌但無此鍵＝缺席／完全無日誌＝缺口）。
+- **關係來源**：僅限 `observed_calls`（service graph、事故呼叫鏈、錯誤日誌指名、`access_log` 單一宿主）與 `ontology_edges`（`hosted_on`、`shared_key`）。**手寫只准寫在 `ontology-overrides.yaml`**（`pin`／`block`，每輪重讀、讀時疊合，2026-12-19 使用者決定）：只影響查證範圍（關係、陪查、缺席），**永不合併事故**；只靠 `pin` 拉進來的等級最多推測。`hosted_on` 只當節點的主機標籤，不當陪查來源、不開放覆寫。
+- **合併與快照**：`grouping.failing_links` 僅用當輪失敗呼叫或錯誤指名，**`hosted_on`/`shared_key`/`access_log` 永不拿來合併**，單靠關係點名一律為推測。唯一例外（**同輪防風暴**，2026-12-19 使用者決定）：同一輪裡，系統全被另一張事故的陪查範圍涵蓋的事故，可以附掛（`attached_to`）、不另外分析；只決定要不要分析，不合併、不改 `failing_links`；接受「同時間窗內相鄰系統獨立故障被附掛」的代價。快照只存結構與比例、**業務鍵原始值絕不落地**；切錯改收集端，禁手改快照。不同天看 2 次才確立；缺席分三種（找到／有其他日誌但無此鍵＝缺席／完全無日誌＝缺口）。
 
 ## 4. 模組邊界
 - **單向依賴**：`grouping/promql/times/ontology` → `report/db/grafana/outputs` → `logs/traces/graph` → `evidence` → `rca` → `config` → `main` → `server`。`snapshot` 同 `main` 層；`src/` 禁 import `tools/`；`tools/sandbox/` 不寫判斷邏輯。
