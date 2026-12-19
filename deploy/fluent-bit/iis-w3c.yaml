@@ -8,7 +8,8 @@
 #   2. Lua 裡的 PREFIXES：網址路徑前綴 → 系統名稱。一個 IIS 站台（W3SVC1）掛了好幾個系統時，靠這張表拆開。
 #   3. 要不要照狀態碼給 log.level（見 filters 的「選配」那一段）。
 #
-# 輸出的欄位照 README.md 第 9 節的統一欄位規範：@timestamp、service.name、log.level、message、host.name、host.ip、client.address。
+# 輸出的欄位照 README.md 第 9 節的統一欄位規範：@timestamp、service.name、log.level、message、host.name、host.ip、client.address，
+# 另外留 uri_stem、status、time_taken 給 Grafana 規則算數。其他欄位（User-Agent、帳號…）刻意丟掉，原因見 Lua 那一段。
 # 只拆欄位、改名、補欄位；不算次數、不判斷異常（那是 Grafana 規則的事）。
 #
 # **沒有實測過**（2026-12-19 寫的時候本機沒有 Fluent Bit）。需要支援 YAML 設定、multiline、Lua 行內程式（code）的版本；其他範例用 Fluent Bit 5.2.0 測過。
@@ -54,9 +55,14 @@ pipeline:
       reserve_data: on
       preserve_key: on
 
-    # 網址路徑前綴 → service.name。比對不分大小寫（IIS 的網址不分大小寫）。
-    # 系統名稱要跟 Grafana 告警規則的 service 標籤**完全一樣**，也最好跟別的系統錯誤訊息裡寫的名稱一樣
-    # （aiops-lite 靠完整名稱比對「錯誤訊息提到了哪個系統」）。對不到的記成 iis-unmapped，在 Grafana 上看得到，回頭補表。
+    # 兩件事：
+    # 1. 網址路徑前綴 → service.name。比對不分大小寫（IIS 的網址不分大小寫）。
+    #    系統名稱要跟 Grafana 告警規則的 service 標籤**完全一樣**，也最好跟別的系統錯誤訊息裡寫的名稱一樣
+    #    （aiops-lite 靠完整名稱比對「錯誤訊息提到了哪個系統」）。對不到的記成 iis-unmapped，在 Grafana 上看得到，回頭補表。
+    # 2. 只留契約要的欄位，message 改成短的一行（方法、路徑、狀態碼、耗時）。
+    #    原因：Ontology 快照會從欄位與訊息文字找「像業務鍵的值」。User-Agent、登入帳號、Referer 這類值在同一台主機的每個系統都一樣，
+    #    留著的話，快照會把同一台 IIS 上的所有系統都連成假的「共用業務鍵」（2026-12-19 用 src/ontology.py 模擬過：原始整行當訊息時，
+    #    帳號與 User-Agent 都被選成候選鍵；換成短訊息、拿掉這些欄位後一個都不剩）。業務鍵（批號）請從應用程式日誌抽（app-text.yaml）。
     - name: lua
       match: iis
       call: set_service
@@ -65,6 +71,7 @@ pipeline:
           {"/appa/", "app-a"},   -- 照現場改：前綴一律寫小寫、結尾帶斜線，免得 /app 對到 /application
           {"/appb/", "app-b"},
         }
+        local DROP = {"user_agent", "referer", "username", "uri_query", "method", "s_port", "substatus", "win32_status"}
         function set_service(tag, timestamp, record)
           local stem = string.lower(record["uri_stem"] or "")
           local name = "iis-unmapped"
@@ -75,6 +82,9 @@ pipeline:
             end
           end
           record["service.name"] = name
+          record["message"] = string.format("%s %s %s %sms", record["method"] or "-", record["uri_stem"] or "-",
+                                            tostring(record["status"] or "-"), tostring(record["time_taken"] or "-"))
+          for _, k in ipairs(DROP) do record[k] = nil end
           return 1, timestamp, record
         end
 

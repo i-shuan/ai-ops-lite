@@ -345,6 +345,10 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 - `deploy/fluent-bit/iis-w3c.yaml`：照 `cs-uri-stem` 路徑前綴拆 `service.name`（Lua 對照表，對不到記成 `iis-unmapped`）、`c-ip`→`client.address`、`s-ip`→`host.ip`、補 `host.name`；W3C 的時間是 UTC，不設時區偏移；照狀態碼給等級是註解掉的選配段，預設 `INFO`。
 - `deploy/fluent-bit/app-text.yaml`：多行合併（以時間開頭的行是新紀錄）、等級統一大寫（`Result[ERROR]`、`[Warning]` 都拆得出來）、照檔案路徑補 `service.name`（一個系統一個 input）、補 `host.name`／`host.ip`、時區偏移、Lua 抽 `lot_id`。
 - 兩份都**沒有用 Fluent Bit 實測**（本機沒有）：YAML 讀得進來、正規表示式用 Python 對假樣本跑過，Lua 沒跑過。
+- **存取日誌只留契約欄位、`message` 改成短的一行**（`iis-w3c.yaml`）：2026-12-19 用 `src/ontology.py` 模擬同一台 IIS 上的兩個系統，
+  原始整行當訊息、留著 User-Agent 與帳號時，快照把帳號、User-Agent 選成候選業務鍵（同一台主機的每個系統值都一樣 → 會學成假的 `shared_key`）；
+  換成「方法 路徑 狀態碼 耗時」的短訊息、拿掉那些欄位後一個候選都不剩。這是 README 第 9 節「`message` 放原始訊息」的例外，只用在存取日誌；
+  業務鍵從應用程式日誌抽。照 CLAUDE.md「切錯改收集端」，不在 `src/ontology.py` 加特判。
 
 下表是五個欄位各要注意什麼：
 
