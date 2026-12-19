@@ -31,7 +31,7 @@ from dataclasses import replace
 
 from eval.scenarios import HELD_OUT, SCENARIOS
 from src import evidence as gather
-from src import report
+from src import graph, report
 from src import rca
 from src.grafana import Grafana
 from src.logs import Elasticsearch, LogFields, VictoriaLogs
@@ -119,7 +119,10 @@ def build_evidence(scenario: dict, grafana: Grafana, store, now: datetime, setti
     incidents = converge([], alerts, [], [(e["callee"], e["caller"]) for e in edges], now=now, close_after_seconds=300)
     assert len(incidents) == 1, f"{scenario['name']}：告警沒有收斂成一張事故（{len(incidents)} 張），案例的關係邊要補"
     [incident] = incidents
-    evidence = gather.collect_evidence(incident, edges, grafana, logs=store, id_fields=list(settings.id_fields), now=now, limits=settings.evidence)
+    # 查證範圍跟服務走同一個 graph.scope（main.evidence_for），不然評估量不到陪查鄰居。案例沒有 Ontology 的邊
+    neighbors, cut = graph.scope(incident.services, edges, [], settings.evidence.max_neighbors)
+    evidence = gather.collect_evidence(incident, edges, grafana, logs=store, id_fields=list(settings.id_fields), now=now, limits=settings.evidence,
+                                       neighbors=neighbors, neighbors_cut=cut)
     overview = report.overview_text(report.overview(evidence, store.fields, settings.evidence.error_levels))
     return evidence, overview
 

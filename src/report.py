@@ -181,6 +181,7 @@ CAN_ANSWER = {
     "機台與批號": "問題集中在哪台機台、哪個批號",
     "呼叫鏈": "失敗的請求實際停在哪個系統（包含沒有告警的相依服務）",
     "指標走勢": "數值是怎麼變壞的（流量、佇列、資源）",
+    "陪查鄰居": "沒有告警、但有關係的系統這次有沒有新的錯誤",
 }
 
 
@@ -271,6 +272,15 @@ def overview(evidence: dict[str, Any], log_fields: Any, error_levels: tuple[str,
         out["failed"].append(("指標走勢", "查詢失敗，原因見服務的 log"))
     else:
         out["off"].append(("指標走勢", "metrics.datasource_uid 與 metrics.queries"))
+
+    # 陪查鄰居：沒有鄰居（沒有關係、或 logs.max_neighbors 是 0）不列，跟關係邊一樣是加分的
+    neighbors = sources.get("neighbors", "off")
+    if neighbors in ("ok", "empty"):
+        rows = evidence.get("neighbors") or []
+        noisy = sum(1 for n in rows if n["error_patterns"])
+        out["have"].append(f"陪查鄰居 {len(rows)} 個（{noisy} 個這段時間有錯誤）" if noisy else f"陪查鄰居 {len(rows)} 個（都沒有查到錯誤）")
+    elif neighbors == "failed":
+        out["failed"].append(("陪查鄰居", "日誌查詢失敗，原因見服務的 log"))
     return out
 
 

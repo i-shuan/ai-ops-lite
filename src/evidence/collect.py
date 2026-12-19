@@ -52,6 +52,7 @@ class EvidenceLimits:
     max_log_patterns: int = 6            # 最多替幾種錯誤比較事故前後的次數；0 = 不比較
     warn_levels: tuple[str, ...] = WARN_LEVELS   # 日誌等級是這些值算警告；空的 = 不撈警告
     max_warn_patterns: int = 5           # 最多給 LLM 看幾種警告；0 = 不撈警告
+    max_neighbors: int = 5               # 陪查鄰居最多幾個（沒有告警、跟告警系統有關係的系統，只查錯誤種類與事故前後的次數）；0 = 不查
 
 
 SERVICE_PLACEHOLDER = "$service"   # 指標查詢裡的這個字會換成系統名稱
@@ -94,8 +95,11 @@ def relation(edge: dict[str, Any]) -> dict[str, Any]:
 
 def collect_evidence(incident: Incident, edges: list[dict[str, Any]], grafana: Grafana, *, logs: LogStore | None = None,
                      traces: TraceStore | None = None, id_fields: list[str], now: datetime, limits: EvidenceLimits = EvidenceLimits(),
-                     metrics: MetricOptions = MetricOptions()) -> dict[str, Any]:
-    """組證據：告警、關係邊、錯誤日誌與識別碼統計、關聯時間線、呼叫鏈、指標走勢。全部經 Grafana 的資料源代理。
+                     metrics: MetricOptions = MetricOptions(), neighbors: list[dict[str, Any]] = (),
+                     neighbors_cut: int = 0) -> dict[str, Any]:
+    """組證據：告警、關係邊、錯誤日誌與識別碼統計、關聯時間線、呼叫鏈、指標走勢，以及陪查鄰居。全部經 Grafana 的資料源代理。
+    neighbors 是 graph.scope 挑出來的（沒有告警、跟告警系統有關係的系統，各帶 via），neighbors_cut 是被上限截掉幾個；
+    鄰居的查詢排在告警系統的全部查詢之後，查不動不影響告警系統的證據。
     logs 是 src/logs.py 的 VictoriaLogs 或 Elasticsearch，traces 是 src/traces.py 的 VictoriaTraces 或 Tempo；None = 沒接。
     這裡不管後面是哪一種：兩種來源回的日誌與 Trace 是同一種形狀。
     任何一包撈不到（沒設資料源、Grafana 回錯）都不擋分析：那一包留空，並在 notes 寫明原因。"""
@@ -114,7 +118,7 @@ def collect_evidence(incident: Incident, edges: list[dict[str, Any]], grafana: G
         "timelines": [], "call_chains": [], "metrics": [], "notes": [],
         "error_patterns": [], "warnings": [],
         # 每一包的狀態，給 overview() 用：off 沒接／failed 查詢失敗／empty 查了但沒有／ok 有
-        "sources": {"logs": "off", "call_chains": "off", "metrics": "off"},
+        "sources": {"logs": "off", "call_chains": "off", "metrics": "off", "neighbors": "off"},
     }
     trace_ids: list[str] = []
     if logs is not None:
@@ -129,6 +133,8 @@ def collect_evidence(incident: Incident, edges: list[dict[str, Any]], grafana: G
             _collect_trace_logs(evidence, incident, logs, id_fields, start, end, limits)
     if metrics.datasource_uid and metrics.queries:
         _collect_metrics(evidence, incident, grafana, metrics, end)
+    if logs is not None and neighbors:
+        _collect_neighbors(evidence, incident, logs, list(neighbors), neighbors_cut, start, end, limits)
     evidence["window"] = {"start": iso(start), "end": iso(end)}
     return evidence
 
@@ -387,6 +393,52 @@ def _profile_logs(evidence: dict[str, Any], incident: Incident, store: LogStore,
             row["numbers_in_sample"] = spread
         (evidence["warnings"] if g in warns else evidence["error_patterns"]).append(row)
     if evidence["error_patterns"] or evidence["warnings"]:
+        evidence["count_windows"] = {"during_minutes": max(1, round((end - start).total_seconds() / 60)),
+                                     "before_minutes": limits.baseline_minutes}
+
+
+def _collect_neighbors(evidence: dict[str, Any], incident: Incident, store: LogStore, neighbors: list[dict[str, Any]], cut: int,
+                       start: datetime, end: datetime, limits: EvidenceLimits) -> None:
+    """陪查鄰居（IPO-spec 第 9.2 節）：沒有告警、跟告警系統有關係的系統，只查**輕量**的一包：錯誤種類、每種一筆原文、
+    事故期間與事故前各幾筆。不查警告、識別碼、時間線、呼叫鏈、指標：鄰居平常就有的零星錯誤已經夠容易把模型帶偏。
+    三次日誌查詢，不管幾個鄰居：最新的一批錯誤、各鄰居最早的幾筆（量大的鄰居不會把別人擠掉）、事故前後的次數。
+    數不出次數的錯誤種類不給（分不出是新的還是平常就有的，給了只會帶偏）。告警系統的日誌查詢已經失敗就不查（同一個來源）。
+    任何一次失敗只記進 notes，sources["neighbors"] 記 failed；告警系統的證據不受影響。"""
+    service = store.fields.service
+    names = [n["system"] for n in neighbors]
+    if cut:
+        evidence["notes"].append(f"陪查鄰居超過上限（logs.max_neighbors），{cut} 個沒有查")
+    if evidence["sources"]["logs"] == "failed":
+        evidence["sources"]["neighbors"] = "failed"
+        evidence["notes"].append("日誌查詢失敗，陪查鄰居沒有查")
+        return
+    try:
+        latest = store.search_errors(names, start, end, limits.max_hits, error_levels=limits.error_levels)
+        profile = store.error_profile(names, start, end, error_levels=limits.error_levels, first_n=FIRST_ERRORS_PER_SYSTEM)
+        pool = merge_samples([*latest, *(d for first in profile["services"].values() for d in first)], service)
+        groups = group_by_pattern(pool, service)
+        per_system: dict[str, list[dict[str, Any]]] = {}
+        for g in groups:   # 每個鄰居最多 max_log_patterns 種，樣本裡筆數多的在前
+            per_system.setdefault(g["system"], []).append(g)
+        chosen = [(g, words) for rows in per_system.values()
+                  for g in sorted(rows, key=lambda g: -g["count"])[:limits.max_log_patterns]
+                  for words in [pattern_words(g["pattern"])] if words]
+        before_start = promql.Window(start, end, limits.baseline_minutes).baseline_start
+        counted = store.count_phrases([(g["system"], words, limits.error_levels) for g, words in chosen], start, end, before_start)
+    except GrafanaError as e:
+        log.warning("事故 %s 查不動陪查鄰居：%s", incident.uid, e)
+        evidence["sources"]["neighbors"] = "failed"
+        evidence["notes"].append(f"陪查鄰居的日誌查詢失敗：{e}")
+        return
+    found: dict[str, list[dict[str, Any]]] = {}
+    for (g, _words), (during, before) in zip(chosen, counted):
+        if during > 0:   # 比不到（0 筆）就不給：寧可沒有，也不要給一個錯的 0
+            found.setdefault(g["system"], []).append(
+                {"system": g["system"], "pattern": g["pattern"], "example": message_of(g["first"])[:limits.max_message_chars],
+                 "first_seen": time_of(g["first"]), "during": during, "before": before, "new": before == 0})
+    evidence["neighbors"] = [{"system": n["system"], "via": n["via"], "error_patterns": found.get(n["system"], [])} for n in neighbors]
+    evidence["sources"]["neighbors"] = "ok" if found else "empty"
+    if "count_windows" not in evidence and found:
         evidence["count_windows"] = {"during_minutes": max(1, round((end - start).total_seconds() / 60)),
                                      "before_minutes": limits.baseline_minutes}
 

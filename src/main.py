@@ -266,11 +266,15 @@ def _wait_out(inc: grouping.Incident, now: datetime) -> None:
 
 def evidence_for(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
                  now: datetime) -> dict[str, Any]:
-    """這張事故的一包證據（學到的關係 + 照設定建的日誌與 Trace 來源）。分析用它；日誌沙盒（tools/sandbox）也用它，看到的跟分析的是同一包。"""
+    """這張事故的一包證據（學到的關係 + 照設定建的日誌與 Trace 來源）。分析用它；日誌沙盒（tools/sandbox）也用它，看到的跟分析的是同一包。
+    查證範圍：關係（呼叫關係與確立的 Ontology 邊）上沒有告警的系統當陪查鄰居，只查輕量的一包（graph.scope、IPO-spec 第 9.2 節）。"""
+    relations = relations_for(settings, db, inc, graph_edges, now)
+    onto = db.ontology_neighbors(inc.services, RELATION_CANDIDATES) if settings.evidence.max_neighbors else []
+    neighbors, cut = graph.scope(inc.services, relations, onto, settings.evidence.max_neighbors)
     return gather.collect_evidence(
-        inc, relations_for(settings, db, inc, graph_edges, now), grafana, logs=log_store(settings, grafana),
+        inc, relations, grafana, logs=log_store(settings, grafana),
         traces=trace_store(settings, grafana), id_fields=list(settings.id_fields), now=now, limits=settings.evidence,
-        metrics=settings.metrics)
+        metrics=settings.metrics, neighbors=neighbors, neighbors_cut=cut)
 
 
 def _analyze(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],

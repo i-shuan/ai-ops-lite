@@ -129,6 +129,14 @@ def build_prompt(evidence: dict[str, Any], summary_of_evidence: str = "") -> str
                  f"{dump(shown(evidence['error_patterns']))}\n\n")
     if evidence.get("warnings"):
         text += (f"【3e. 警告（等級是警告的日誌，還不是錯誤；{counts_note}）】\n{dump(shown(evidence['warnings']))}\n\n")
+    if evidence.get("neighbors"):
+        neighbors = [{"system": n["system"], "via": n["via"], "error_patterns": shown(n["error_patterns"])} for n in evidence["neighbors"]]
+        text += ("【3n. 陪查鄰居：這些系統**沒有告警**，因為跟告警系統有關係才順便查（via＝被拉進來的原因："
+                 "service_graph、trace、log、access_log 是觀察到的呼叫關係，hops 是隔幾層；shared_key＝兩邊日誌常出現同樣的業務鍵（key 是欄位名稱）；"
+                 "hosted_on＝跟告警系統在同一台主機）。只查了錯誤種類與事故前後的次數（" + counts_note + "）。"
+                 "error_patterns 是空的＝時間窗內沒有查到它的錯誤：可能真的沒有錯誤，也可能日誌沒有送進來，程式沒有分。"
+                 "被拉進來不代表跟這次有關；平常就有的錯誤（new=false）不要當成這次的原因）】\n"
+                 f"{dump(neighbors)}\n\n")
     if evidence.get("timelines"):
         text += ("【5. 關聯時間線：同一個批號／載具在各系統的紀錄，由舊到新（只代表先後，不代表因果；各系統時鐘可能有誤差）】\n"
                  f"{dump(evidence['timelines'])}\n\n")
@@ -210,10 +218,13 @@ class Grounding:
         # 時間線與呼叫鏈裡實際出現的系統也算有憑據（例如呼叫鏈指到一個沒有告警、也不在關係邊裡的資料庫）
         systems |= {s for group in (evidence.get("timelines") or [], evidence.get("call_chains") or [], evidence.get("trace_logs") or [])
                     for item in group for s in item.get("systems") or []}
+        systems |= {n["system"] for n in evidence.get("neighbors") or []}   # 陪查鄰居：程式查過的系統
         ids = {v for counts in evidence["id_counts"].values() for v in counts}
         # pattern（數字換成 * 的樣板）模型看不到，也不能當憑據：k*s 不是真的名稱
         visible = {**evidence, **{key: [{k: v for k, v in row.items() if k != "pattern"} for row in evidence.get(key) or []]
-                                  for key in ("error_patterns", "warnings")}}
+                                  for key in ("error_patterns", "warnings")},
+                   "neighbors": [{**n, "error_patterns": [{k: v for k, v in row.items() if k != "pattern"} for row in n["error_patterns"]]}
+                                 for n in evidence.get("neighbors") or []]}
         corpus = json.dumps(visible, ensure_ascii=False)
         return cls(frozenset(systems), frozenset(ids), corpus, corpus.lower())
 

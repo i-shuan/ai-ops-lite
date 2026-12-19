@@ -95,7 +95,7 @@ def test_a_latency_incident_gets_its_warnings_and_no_made_up_call_chains_from_ei
     same = lambda ev: json.loads(trim(json.dumps({k: v for k, v in ev.items() if k not in ("log_source", "trace_source")}, ensure_ascii=False)))
     assert same(a) == same(b)
     assert (a["log_source"]["name"], a["trace_source"], b["log_source"]["name"], b["trace_source"]) == ("VictoriaLogs", "VictoriaTraces", "Elasticsearch", "Tempo")
-    assert a["error_logs"] == [] and a["sources"] == {"logs": "empty", "call_chains": "empty", "metrics": "off"}
+    assert a["error_logs"] == [] and a["sources"] == {"logs": "empty", "call_chains": "empty", "metrics": "off", "neighbors": "off"}
     assert sorted(w["example"] for w in a["warnings"]) == ["connection pool usage 70% (14/20 active)", SLOW_QUERY]   # 1. 警告照樣在
     assert a["call_chains"] == [] and "trace_logs" not in a                                                          # 2. 不挑最慢的充數
     assert any("沒有這些系統的錯誤 Trace" in n for n in a["notes"])

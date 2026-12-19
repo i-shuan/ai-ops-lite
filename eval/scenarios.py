@@ -127,6 +127,19 @@ SCENARIOS = [
                 + every(9, "cim-eap", "ERROR", "recipe lookup {n} failed: recipe-map not loaded", start=220),
         "source": "cim-eap", "any": ["config", "設定", "recipe-map"],
     },
+    # ── 2026-12-19 為第 6.2 步（查證範圍）加的案例：先量出改前是錯的（README 第 12 節「新想法先加一個現在會錯的案例」）──
+    {
+        "name": "s13_silent_downstream_has_the_cause",
+        "about": "只有呼叫端告警，它的錯誤只寫回應 500、沒有指名誰；原因在沒告警的下游自己的日誌裡。另一個沒告警的下游只有平常就有的錯誤（不能被它帶偏）",
+        "edges": [{"caller": "order-web", "callee": "pricing-svc"}, {"caller": "order-web", "callee": "audit-log"}],
+        "alerts": [("order-web", "Order web 5xx rate", "P1", 150)],
+        "logs": every(10, "order-web", "ERROR", "POST /api/price returned 500 Internal Server Error after 3{n}ms", start=200)
+                + every(30, "pricing-svc", "ERROR", "cache warmup skipped for region {n}")
+                + at([215], "pricing-svc", "ERROR", "SqlException: Login failed for user 'pricing_rw'. Reason: The password of the account has expired.")
+                + every(10, "pricing-svc", "ERROR", "price query {n} failed: cannot open database connection", start=205)
+                + every(20, "audit-log", "ERROR", "audit queue slow, retry {n}"),
+        "source": "pricing-svc", "any": ["password", "密碼", "Login failed", "登入"],
+    },
 ]
 
 
