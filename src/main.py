@@ -183,18 +183,35 @@ def process(settings: Settings, *, now: datetime | None = None, grafana_transpor
         known = {i.uid for i in incidents}
         incidents += [i for i in db.incidents_to_redeliver(outlets.MAX_ATTEMPTS) if i.uid not in known]   # 出口上次沒送成功的
         can_analyze = bool(settings.llm_api_url and settings.llm_model)
-        for inc in incidents:
+        # 同輪上色（IPO-spec 第 9.11 節 D）：照嚴重度、開始時間分析；分析成功的事故，它這次的陪查鄰居記成「被它涵蓋」。
+        # 系統全被涵蓋的事故不另外查日誌、問 LLM，附掛過去（R2 唯一例外：只決定要不要分析，不合併、不改 failing_links）。
+        # covered 只活在這一輪，不設 TTL（R5）；附掛本身是事故的事實（attached_to），下一輪才不會被重新分析
+        alerting = {s for i in incidents if i.status == "open" for s in i.services}
+        covered: dict[str, str] = {}
+        by_uid = {i.uid: i for i in incidents}
+        for inc in sorted(incidents, key=lambda i: (grouping.SEVERITY_RANK.get(i.severity, 99), i.started_at, i.uid)):
             if inc.status != "open":
                 if not inc.summary:
                     inc.summary = f"[未經分析] {report.raw_summary(inc)}"
                 continue
+            if inc.attached_to:
+                if not _released(db, inc, by_uid):
+                    continue
+                inc.attached_to, inc.summary, inc.changed = "", "", True   # 解除：這一輪照常分析
             # 成員或嚴重度變了就重新分析；上一輪 LLM 沒成功的進行中事故，到了退避時間再試
             if not (inc.fresh or not inc.summary or (can_analyze and not inc.analyzed)):
+                continue
+            if inc.services and all(s in covered for s in inc.services):
+                _attach(inc, by_uid[covered[inc.services[0]]])
                 continue
             if can_analyze and inc.llm_next_try is not None and now < inc.llm_next_try:
                 _wait_out(inc, now)
                 continue
-            _analyze(settings, db, grafana, inc, graph_now(inc), now, llm_transport, can_analyze, errors)
+            evidence = _analyze(settings, db, grafana, inc, graph_now(inc), now, llm_transport, can_analyze, errors,
+                                alerting=alerting - set(inc.services))
+            if inc.analyzed and evidence["sources"].get("neighbors") in ("ok", "empty"):
+                for n in evidence.get("neighbors") or []:
+                    covered.setdefault(n["system"], inc.uid)
         undelivered += _write_out(settings, db, grafana, outputs, incidents, ids, now, errors)
         errors += undelivered
         status = "degraded" if errors else "ok"
@@ -265,13 +282,17 @@ def _wait_out(inc: grouping.Incident, now: datetime) -> None:
 
 
 def evidence_for(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
-                 now: datetime) -> dict[str, Any]:
+                 now: datetime, alerting: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
     """這張事故的一包證據（學到的關係 + 照設定建的日誌與 Trace 來源）。分析用它；日誌沙盒（tools/sandbox）也用它，看到的跟分析的是同一包。
     查證範圍：關係（呼叫關係與確立的 shared_key）上沒有告警的系統當陪查鄰居，只查輕量的一包（graph.scope、IPO-spec 第 9.2 節）。
-    告警系統與鄰居各帶主機標籤（快照最近一次看到的 hosted_on）；同主機不會變成鄰居。"""
+    告警系統與鄰居各帶主機標籤（快照最近一次看到的 hosted_on）；同主機不會變成鄰居。
+    alerting 是這一輪別張事故正在告警的系統：鄰居剛好也在告警的標 alerting（提示詞照實寫，不寫成「沒有告警」）。"""
     relations = relations_for(settings, db, inc, graph_edges, now)
     onto = db.ontology_neighbors(inc.services, RELATION_CANDIDATES) if settings.evidence.max_neighbors else []
     neighbors, cut = graph.scope(inc.services, relations, onto, settings.evidence.max_neighbors)
+    for n in neighbors:
+        if n["system"] in alerting:
+            n["alerting"] = True
     systems = list(inc.services) + [n["system"] for n in neighbors]
     hosts = graph.host_labels(db.hosted_on_edges(systems), systems)   # 主機是標籤（IPO-spec 第 9.11 節 A）
     return gather.collect_evidence(
@@ -282,11 +303,11 @@ def evidence_for(settings: Settings, db: Database, grafana: Grafana, inc: groupi
 
 def _analyze(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
              now: datetime, llm_transport: httpx.BaseTransport | None, can_analyze: bool, errors: list[str],
-             evidence: dict[str, Any] | None = None) -> None:
+             evidence: dict[str, Any] | None = None, alerting: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
     """收證據、記下看到的關係、問 LLM、更新事故上的分析結果與退避狀態。graph_edges 是這張事故時間窗裡 service graph 的數字。
-    evidence 已經收好就直接用（日誌沙盒先收來給人看，再交給這裡）；沒給就照 evidence_for 收。"""
+    evidence 已經收好就直接用（日誌沙盒先收來給人看，再交給這裡）；沒給就照 evidence_for 收。回傳用到的證據（同輪上色要看陪查了誰）。"""
     if evidence is None:
-        evidence = evidence_for(settings, db, grafana, inc, graph_edges, now)
+        evidence = evidence_for(settings, db, grafana, inc, graph_edges, now, alerting)
     if settings.graph_retention_days:
         # 這次的證據裡看到的關係記下來，之後的事故用得到：呼叫鏈裡誰呼叫誰；錯誤日誌裡提到了哪個已知的系統
         for pairs, source, messaging in (
@@ -319,6 +340,27 @@ def _analyze(settings: Settings, db: Database, grafana: Grafana, inc: grouping.I
     inc.candidates, inc.evidence_note = report.notes(inc)
     if (inc.summary, inc.analyzed, inc.evidence_note, inc.candidates) != before:
         inc.changed, inc.annotated = True, False
+    return evidence
+
+
+def _released(db: Database, inc: grouping.Incident, by_uid: dict[str, grouping.Incident]) -> bool:
+    """附掛的事故這一輪要不要解除（IPO-spec 第 9.11 節 D）：成員或嚴重度變了，或它附掛的那張已經結案、找不到。
+    兩個都是事件，不是時間門檻（R5）。"""
+    if inc.fresh:
+        return True
+    host = by_uid.get(inc.attached_to) or db.get_incident(inc.attached_to)
+    return host is None or host.status != "open"
+
+
+def _attach(inc: grouping.Incident, host: grouping.Incident) -> None:
+    """系統全被同一輪的 host 涵蓋：不查日誌、不問 LLM，第 2 行寫附掛到哪一張（[未經分析]，CLAUDE.md 第 2 節）。告警不丟、事故不併。"""
+    summary = report.attached_line(host)
+    if (inc.attached_to, inc.summary) == (host.uid, summary):
+        return
+    inc.attached_to, inc.summary, inc.analyzed = host.uid, summary, False
+    inc.chain, inc.failure_kind, inc.facts, inc.evidence_brief, inc.trace_id = [], "", [], "", ""
+    inc.candidates, inc.evidence_note = report.notes(inc)
+    inc.changed, inc.annotated = True, False
 
 
 def _write_out(settings: Settings, db: Database, grafana: Grafana, outputs: outlets.Outputs, incidents: list[grouping.Incident],

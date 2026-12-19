@@ -138,6 +138,12 @@ def collected_facts(evidence: dict[str, Any]) -> list[str]:
     return lines
 
 
+def attached_line(host: Incident) -> str:
+    """附掛的事故（同輪防風暴，IPO-spec 第 9.11 節 D）第 2 行：沒有另外分析，看哪一張。"""
+    return (f"[未經分析] 已納入同一輪事故 {host.uid}（{'、'.join(host.services)}）的分析：這張事故的系統都在那張的陪查範圍裡，"
+            f"沒有另外查日誌、問 LLM。看那張的註記（標籤 {uid_tag(host.uid)}）；這張的成員變了或那張結案，會自己重新分析")
+
+
 def failure_line(kind: str, failures: int, retry_seconds: int) -> str:
     """LLM 沒有分析時註記第 2 行的內容：說明原因、什麼時候再試，並交代下面幾行是什麼。"""
     minutes = max(1, round(retry_seconds / 60))

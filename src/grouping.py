@@ -67,6 +67,8 @@ class Incident:
     candidates: str = ""             # 「• 系統：發生了什麼 → 建議：…」那幾行（依據等級不印）
     evidence_note: str = ""          # LLM 失敗時直接列的證據（・…）加上「證據｜…」那一行
     actions_note: str = ""           # 註記上「自動修復｜…」那一行：請下游跑了哪些修復流程、狀態（程式產生；沒有就是空的）
+    attached_to: str = ""            # 附掛到哪張事故（IPO-spec 第 9.11 節 D）：系統全被同一輪另一張事故的陪查範圍涵蓋，不另外分析。
+    #                                  是這張事故的事實（存檔），不是跨輪的上色狀態；成員變了或那張結案就清掉
     changed: bool = field(default=False, compare=False)  # 這一輪有沒有變（只活在記憶體，不存檔）
     fresh: bool = field(default=False, compare=False)    # 這一輪成員或嚴重度變了（只活在記憶體）：要重新分析
 

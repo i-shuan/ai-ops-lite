@@ -134,8 +134,11 @@ def build_prompt(evidence: dict[str, Any], summary_of_evidence: str = "") -> str
                  "同一台主機不代表彼此有關係，只在整台主機出問題（幾個系統同時沒有日誌、同時出錯）時才用得上】\n"
                  f"{dump(evidence['hosts'])}\n\n")
     if evidence.get("neighbors"):
-        neighbors = [{"system": n["system"], "via": n["via"], "error_patterns": shown(n["error_patterns"])} for n in evidence["neighbors"]]
-        text += ("【3n. 陪查鄰居：這些系統**沒有告警**，因為跟告警系統有關係才順便查（via＝被拉進來的原因："
+        neighbors = [{"system": n["system"], "via": n["via"], **({"alerting": True} if n.get("alerting") else {}),
+                      "error_patterns": shown(n["error_patterns"])} for n in evidence["neighbors"]]
+        also = ("alerting=true 的這段時間其實也在告警（屬於另一張事故），這裡一樣只查了輕量的一包；其餘"
+                if any(n.get("alerting") for n in neighbors) else "")
+        text += (f"【3n. 陪查鄰居：{also}這些系統**沒有告警**，因為跟告警系統有關係才順便查（via＝被拉進來的原因："
                  "service_graph、trace、log、access_log 是觀察到的呼叫關係，hops 是隔幾層；shared_key＝兩邊日誌常出現同樣的業務鍵（key 是欄位名稱））。只查了錯誤種類與事故前後的次數（" + counts_note + "）。"
                  "error_patterns 是空的＝時間窗內沒有查到它的錯誤：可能真的沒有錯誤，也可能日誌沒有送進來，程式沒有分。"
                  "被拉進來不代表跟這次有關；平常就有的錯誤（new=false）不要當成這次的原因）】\n"
