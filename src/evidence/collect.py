@@ -448,7 +448,8 @@ def _collect_neighbors(evidence: dict[str, Any], incident: Incident, store: LogS
             found.setdefault(g["system"], []).append(
                 {"system": g["system"], "pattern": g["pattern"], "example": message_of(g["first"])[:limits.max_message_chars],
                  "first_seen": time_of(g["first"]), "during": during, "before": before, "new": before == 0})
-    evidence["neighbors"] = [{"system": n["system"], "via": n["via"], "error_patterns": found.get(n["system"], [])} for n in neighbors]
+    evidence["neighbors"] = [{"system": n["system"], "via": n["via"], **({"alerting": True} if n.get("alerting") else {}),
+                              "error_patterns": found.get(n["system"], [])} for n in neighbors]
     evidence["sources"]["neighbors"] = "ok" if found else "empty"
     if "count_windows" not in evidence and found:
         evidence["count_windows"] = {"during_minutes": max(1, round((end - start).total_seconds() / 60)),
