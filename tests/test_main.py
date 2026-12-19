@@ -309,26 +309,27 @@ def test_config_mistakes_are_rejected_at_startup(tmp_path, text, message):
 
 
 def test_next_steps_from_the_llm_reach_the_annotation_and_never_trigger_anything(world):
-    """LLM 的建議接在每一條原因後面（2026-11-29 起；原本是底下另一行「下一步建議｜…」）。它只是文字：就算寫了「重啟」，也不會有任何修復請求。"""
+    """LLM 的建議接在每一條原因後面（2026-11-29 起；原本是底下另一行「下一步建議｜…」）。它只是文字，不會有任何修復請求。
+    2026-12-19 起建議只准唯讀（寫了「重啟」之類的會被清掉，見 test_candidates），這裡的範例改成唯讀的轉交寫法。"""
     w = world
 
     def llm(request):
         answer = {**LLM_ANSWER, "ids": [], "summary": "mq-broker 佇列積壓，拖慢 cim-eap",
                   "chain": [{"system": "mq-broker", "kind": "evidence", "what": "它的錯誤日誌寫 consumer lag exceeded",
-                             "action": "確認 mq-broker 的 lot.dispatch 佇列有沒有消費者，沒有就重啟消費者"}]}
+                             "action": "確認 mq-broker 的 lot.dispatch 佇列有沒有消費者，沒有就通知 MQ 管理員"}]}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer, ensure_ascii=False)}}]})
     w.receive("firing_mq", "firing_cim")
     w.run(64, llm=httpx.MockTransport(llm))
     [inc] = rows(w, dbmod.incidents)
     lines = w.fake.annotations[inc["annotation_id"]]["text"].split("<br>")
-    assert lines[2] == "• mq-broker：它的錯誤日誌寫 consumer lag exceeded → 建議：確認 mq-broker 的 lot.dispatch 佇列有沒有消費者，沒有就重啟消費者"
+    assert lines[2] == "• mq-broker：它的錯誤日誌寫 consumer lag exceeded → 建議：確認 mq-broker 的 lot.dispatch 佇列有沒有消費者，沒有就通知 MQ 管理員"
     assert lines[3].startswith("快速檢視｜") and not any(l.startswith("下一步建議") for l in lines)
     assert [r for r in rows(w, dbmod.deliveries) if r["channel"] == "remediation"] == []   # 建議不會變成修復請求
     [sent] = [json.loads(r["payload"]) for r in rows(w, dbmod.deliveries) if r["channel"] == "incident_api"]
     # v4：每一步是物件，建議綁在那一步上；等級是代碼（direct／indirect／inference），不是機率
     assert sent["schema"] == "aiops-lite.incident.v5" and "suggestions" not in sent["root_cause"]
     assert sent["root_cause"]["chain"] == [{"system": "mq-broker", "what": "它的錯誤日誌寫 consumer lag exceeded", "grade": "direct",
-                                            "action": "確認 mq-broker 的 lot.dispatch 佇列有沒有消費者，沒有就重啟消費者"}]
+                                            "action": "確認 mq-broker 的 lot.dispatch 佇列有沒有消費者，沒有就通知 MQ 管理員"}]
     assert sent["root_cause"]["alternatives"] == []
     w.run(64 + 61, llm=httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectError("down"))))
     assert rows(w, dbmod.incidents)[0]["candidates"] == inc["candidates"]                # 沒有重新分析的輪次：原因與建議照舊

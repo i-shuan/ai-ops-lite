@@ -44,6 +44,37 @@ log = logging.getLogger("aiops_lite.rca")
 # 夾數字的識別碼樣式（EQP-CVD-07、LOT24A0031）：幻覺檢查用它在摘要文字裡找「像機台／批號的字」（llm.id_pattern 的預設值）
 DEFAULT_ID_PATTERN = r"[A-Za-z][A-Za-z0-9_.\-]*\d[A-Za-z0-9_.\-]*"
 
+# 建議只准唯讀（使用者決定，2026-12-19：12/15 那次就是重啟無效，不能讓模型冒充值班人員下處置指令；寫「依 SOP 重啟」也一樣擋）。
+# 只擋指示句：提到過去的事件或紀錄、要人去確認的（「確認 23:12 回收與 09:43 退版的關聯」）放行。
+# 字串比對、字詞清單未驗證泛化：換個說法的變更（「下線」「停機」「調到 200」）擋不到；「確認之後退版的影響」這種寫法會被誤清。
+CHANGE_COMMAND = re.compile(   # 具體的變更指令：不管語氣一律擋（DELETE 只認 DELETE FROM，HTTP 的 DELETE /api/… 不算）
+    r"(?<![A-Za-z])(?:iisreset|kubectl\s+(?:delete|rollout|scale|apply|edit|patch|drain|cordon)|systemctl\s+(?:stop|restart)"
+    r"|net\s+stop|rm\s+-rf|(?:restart|stop)-service|drop\s+(?:table|database|index)|truncate\s+table|delete\s+from"
+    r"|kill\s+-?\d+)(?![A-Za-z])", re.IGNORECASE)
+CHANGE_WORD = re.compile(      # 變更動詞：出現在指示語氣的位置才擋
+    r"重啟|重新啟動|重開機|回收|退版|回滾|改設定|修改設定|調整設定|變更設定|刪除|擴充|擴容|縮容|殺掉|停止服務"
+    r"|(?<![A-Za-z])(?:restart|reboot|shutdown|recycle|rollback|roll\s+back|delete|drop|kill|truncate)(?![A-Za-z])", re.IGNORECASE)
+IMPERATIVE = re.compile(r"請|建議|執行|直接|先|再|就|後|把|將|立即|馬上|必要時|[依照]\s*SOP", re.IGNORECASE)
+READ_ONLY = re.compile(r"確認|查看|檢查|核對|查詢|檢視|比對|了解|釐清|觀察|追查|調閱|翻查|說明|提供|回報")
+CLAUSE = re.compile(r"[，,。；;：:！!？?\n]")
+
+
+def changes_system(action: str) -> bool:
+    """建議是不是叫人變更系統。變更指令一律算；變更詞要在指示語氣的位置才算：子句開頭，或前面最近的指示詞（請、先、就、依 SOP…）
+    到它之間沒有確認、查看這類唯讀動詞（「請 DBA 評估擴充連線池」算，「請 DBA 確認 23:12 回收後的連線數」不算）。"""
+    if CHANGE_COMMAND.search(action):
+        return True
+    for clause in CLAUSE.split(action):
+        for word in CHANGE_WORD.finditer(clause):
+            before = clause[:word.start()]
+            if not before.strip():
+                return True
+            markers = list(IMPERATIVE.finditer(before))
+            if markers and not READ_ONLY.search(before[markers[-1].end():]):
+                return True
+    return False
+
+
 SYSTEM_PROMPT = """你是工廠與 IT 系統的資深 SRE，請根據證據用自然、精準的白話寫出事故分析與現場處置建議。
 
 核心原則：
@@ -54,10 +85,10 @@ SYSTEM_PROMPT = """你是工廠與 IT 系統的資深 SRE，請根據證據用�
 3. 因果鏈由源頭排到現象（1～4 步）：
    - 先放沒有告警但證據直指的真正源頭，再交代所有本次告警系統；無因果關聯的系統在 summary 說明建議分開排查。
    - 區分真故障（缺資源、連不上、權限錯）與正常重試雜訊，真故障優先。
-4. action 一句話講重點：源頭直接寫具體檢查點、唯讀查詢或轉交角色（如 DBA、平台組）；被拖累的系統直接寫暫時不用動，等源頭恢復後觀察即可。
+4. action 一句話講重點：源頭直接寫具體檢查點、唯讀查詢或轉交角色（如 DBA、平台組）去確認、評估；不寫任何變更動作或指令（重啟、回收、退版、改設定、刪除、擴充等），照 SOP 的也不寫，處置由值班人員決定；被拖累的系統直接寫暫時不用動，等源頭恢復後觀察即可。
 
 輸出格式（只輸出一個 JSON 物件，不要 Markdown）：
-{"summary": "繁體中文，150～200 字內，講清根因、影響與各系統關聯", "chain": [{"system": "系統名稱", "kind": "evidence 或 inference", "what": "一到兩句，包含具體現象、原文與次數變化", "action": "一句話現場處置建議"}], "alternatives": [{"system": "系統名稱", "kind": "inference", "what": "一到兩句", "action": "一句話"}], "systems": ["點名的系統"], "ids": ["點名的機台／批號／載具"]}"""
+{"summary": "繁體中文，150～200 字內，講清根因、影響與各系統關聯", "chain": [{"system": "系統名稱", "kind": "evidence 或 inference", "what": "一到兩句，包含具體現象、原文與次數變化", "action": "一句話唯讀的確認或轉交建議"}], "alternatives": [{"system": "系統名稱", "kind": "inference", "what": "一到兩句", "action": "一句話"}], "systems": ["點名的系統"], "ids": ["點名的機台／批號／載具"]}"""
 
 MAX_CHAIN = 4          # 因果鏈最多幾步（版面的上限）
 MAX_ALTERNATIVES = 2   # 另外最多列幾個別的解釋（版面的上限）
@@ -215,7 +246,8 @@ def _graded_steps(planned: list[tuple[str, Any]], proof: Grounding, evidence: di
                   id_pattern: str = DEFAULT_ID_PATTERN) -> list[dict[str, Any]]:
     """每一步檢查憑據、判依據等級：[{source, role, grade, reason, action}]。找不到憑據的：鏈的第一步加進 unknown（整份不採用），
     其餘只拿掉那一個。鏈照模型給的因果順序，不重排；別的解釋照等級排（穩定排序）。
-    action 是針對這一步的建議（選填；不截斷：攔腰切斷的句子會被當成故障，使用者決定，2026-12-02）：夾了證據裡找不到的識別碼就只清掉這一步的 action，這一步照留。"""
+    action 是針對這一步的建議（選填；不截斷：攔腰切斷的句子會被當成故障，使用者決定，2026-12-02）：夾了證據裡找不到的識別碼，
+    或叫人變更系統（changes_system），就只清掉這一步的 action，這一步照留。"""
     candidates: list[dict[str, Any]] = []
     for rank, (role, item) in enumerate(planned):
         name = str(item.get("system") or "" if isinstance(item, dict) else "").strip()
@@ -229,6 +261,8 @@ def _graded_steps(planned: list[tuple[str, Any]], proof: Grounding, evidence: di
         inferred = str(item.get("kind") or "").strip().lower() == "inference"
         action = " ".join(item["action"].split()) if isinstance(item.get("action"), str) else ""
         if id_pattern and any(token not in proof.corpus for token in re.findall(id_pattern, action)):
+            action = ""
+        if changes_system(action):   # 只准唯讀：叫人變更系統的建議，不管有沒有憑據都清掉
             action = ""
         candidates.append({"source": name, "role": role, "grade": "inference" if inferred else evidence_grade(name, evidence),
                            "reason": " ".join(str(item.get("what") or "").split()), "action": action})
