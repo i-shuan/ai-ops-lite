@@ -26,6 +26,7 @@ from src import evidence as gather
 from src import grouping, rca, report
 from src.db import Database
 from src import graph, promql
+from src import overrides as ov
 from src import logs as logstores
 from src import outputs as outlets
 from src import traces as tracestores
@@ -127,18 +128,21 @@ RELATION_CANDIDATES = 500
 
 
 def relations_for(settings: Settings, db: Database, incident: grouping.Incident, graph_edges: list[dict[str, Any]],
-                  now: datetime) -> list[dict[str, Any]]:
+                  now: datetime, overrides: ov.Overrides = ov.NONE) -> list[dict[str, Any]]:
     """跟這張事故的系統有關、學到過的關係（給 LLM 當線索），最多 gather.MAX_RELATIONS 條。這裡只讀資料庫：
     直接連到事故系統的（一跳），再加上那些鄰居自己連到的（兩跳）；要取哪幾條、照什麼順序交給 graph.prune（純函式）。
     從資料庫取的是候選（最多 RELATION_CANDIDATES 條），不是最後的 20 條：一個系統連了很多條關係時，要讓延遲變最多的那幾條
-    進得了 prune 的排序。一跳的已經夠 MAX_RELATIONS 條就不查兩跳：prune 一律把一跳的排前面，兩跳的本來就進不去。"""
-    if not settings.graph_retention_days:
+    進得了 prune 的排序。一跳的已經夠 MAX_RELATIONS 條就不查兩跳：prune 一律把一跳的排前面，兩跳的本來就進不去。
+    overrides 是人工覆寫檔（每一輪讀一次）：讀出來的列先疊上去（block 拿掉、pin 補上），只影響這裡，不影響合併。"""
+    if not settings.graph_retention_days and not overrides:
         return []
-    first = db.calls_touching(incident.services, now, settings.graph_retention_days, RELATION_CANDIDATES)
+    learned = (lambda names: db.calls_touching(names, now, settings.graph_retention_days, RELATION_CANDIDATES)
+               if settings.graph_retention_days and names else [])
+    first = ov.calls(overrides, incident.services, learned(incident.services))
     second: list[dict[str, Any]] = []
     if len(first) < gather.MAX_RELATIONS:
         neighbors = sorted({n for row in first for n in (row["caller"], row["callee"])} - set(incident.services))
-        second = db.calls_touching(neighbors, now, settings.graph_retention_days, RELATION_CANDIDATES) if neighbors else []
+        second = ov.calls(overrides, neighbors, learned(neighbors)) if neighbors else []
     return graph.prune(first, second, graph_edges, gather.MAX_RELATIONS)
 
 
@@ -183,6 +187,11 @@ def process(settings: Settings, *, now: datetime | None = None, grafana_transpor
         known = {i.uid for i in incidents}
         incidents += [i for i in db.incidents_to_redeliver(outlets.MAX_ATTEMPTS) if i.uid not in known]   # 出口上次沒送成功的
         can_analyze = bool(settings.llm_api_url and settings.llm_model)
+        try:   # 人工覆寫檔每一輪重讀（不用重啟、不留跨輪狀態）；讀不到或格式錯：這一輪不套用，不沿用上一版
+            overrides = ov.read(settings.ontology_overrides_file)
+        except ov.OverridesError as e:
+            overrides = ov.NONE
+            errors.append(f"Ontology 覆寫檔這一輪沒有套用：{e}")
         # 同輪上色（IPO-spec 第 9.11 節 D）：照嚴重度、開始時間分析；分析成功的事故，它這次的陪查鄰居記成「被它涵蓋」。
         # 系統全被涵蓋的事故不另外查日誌、問 LLM，附掛過去（R2 唯一例外：只決定要不要分析，不合併、不改 failing_links）。
         # covered 只活在這一輪，不設 TTL（R5）；附掛本身是事故的事實（attached_to），下一輪才不會被重新分析
@@ -208,7 +217,7 @@ def process(settings: Settings, *, now: datetime | None = None, grafana_transpor
                 _wait_out(inc, now)
                 continue
             evidence = _analyze(settings, db, grafana, inc, graph_now(inc), now, llm_transport, can_analyze, errors,
-                                alerting=alerting - set(inc.services))
+                                alerting=alerting - set(inc.services), overrides=overrides)
             if inc.analyzed and evidence["sources"].get("neighbors") in ("ok", "empty"):
                 for n in evidence.get("neighbors") or []:
                     covered.setdefault(n["system"], inc.uid)
@@ -282,13 +291,14 @@ def _wait_out(inc: grouping.Incident, now: datetime) -> None:
 
 
 def evidence_for(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
-                 now: datetime, alerting: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+                 now: datetime, alerting: set[str] | frozenset[str] = frozenset(), overrides: ov.Overrides = ov.NONE) -> dict[str, Any]:
     """這張事故的一包證據（學到的關係 + 照設定建的日誌與 Trace 來源）。分析用它；日誌沙盒（tools/sandbox）也用它，看到的跟分析的是同一包。
     查證範圍：關係（呼叫關係與確立的 shared_key）上沒有告警的系統當陪查鄰居，只查輕量的一包（graph.scope、IPO-spec 第 9.2 節）。
     告警系統與鄰居各帶主機標籤（快照最近一次看到的 hosted_on）；同主機不會變成鄰居。
     alerting 是這一輪別張事故正在告警的系統：鄰居剛好也在告警的標 alerting（提示詞照實寫，不寫成「沒有告警」）。"""
-    relations = relations_for(settings, db, inc, graph_edges, now)
-    onto = db.ontology_neighbors(inc.services, RELATION_CANDIDATES) if settings.evidence.max_neighbors else []
+    relations = relations_for(settings, db, inc, graph_edges, now, overrides)
+    onto = (ov.ontology_edges(overrides, inc.services, db.ontology_neighbors(inc.services, RELATION_CANDIDATES))
+            if settings.evidence.max_neighbors else [])
     neighbors, cut = graph.scope(inc.services, relations, onto, settings.evidence.max_neighbors)
     for n in neighbors:
         if n["system"] in alerting:
@@ -303,11 +313,12 @@ def evidence_for(settings: Settings, db: Database, grafana: Grafana, inc: groupi
 
 def _analyze(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
              now: datetime, llm_transport: httpx.BaseTransport | None, can_analyze: bool, errors: list[str],
-             evidence: dict[str, Any] | None = None, alerting: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+             evidence: dict[str, Any] | None = None, alerting: set[str] | frozenset[str] = frozenset(),
+             overrides: ov.Overrides = ov.NONE) -> dict[str, Any]:
     """收證據、記下看到的關係、問 LLM、更新事故上的分析結果與退避狀態。graph_edges 是這張事故時間窗裡 service graph 的數字。
     evidence 已經收好就直接用（日誌沙盒先收來給人看，再交給這裡）；沒給就照 evidence_for 收。回傳用到的證據（同輪上色要看陪查了誰）。"""
     if evidence is None:
-        evidence = evidence_for(settings, db, grafana, inc, graph_edges, now, alerting)
+        evidence = evidence_for(settings, db, grafana, inc, graph_edges, now, alerting, overrides)
     if settings.graph_retention_days:
         # 這次的證據裡看到的關係記下來，之後的事故用得到：呼叫鏈裡誰呼叫誰；錯誤日誌裡提到了哪個已知的系統
         for pairs, source, messaging in (

@@ -4,6 +4,7 @@
 時間都用「幾秒前」表示（相對於執行當下）。告警的 startsAt 比真正出事的時間晚是刻意的：規則通常有持續時間的條件。
 答案的欄位：
   ontology 確立的 Ontology 邊（選填，kind、a、b、key；a、b 照字母序），查證範圍與缺席證據用得到
+  overrides 人工覆寫檔的內容（選填，src/overrides.py 的格式）：收斂成事故之後才疊上去，只影響查證範圍
   source   因果鏈裡要出現的系統；清單 = 其中任何一個在鏈裡都算（兩端共同構成、證據分不出哪一端的情況）；
            "" = 正確答案是「還無法判定」；None = 這個案例不評
   any      摘要裡至少要出現其中一個詞（有講到重點）
@@ -170,6 +171,20 @@ SCENARIOS = [
                 + at([880], "cut-ctl", "ERROR", "recipe table reload failed: checksum mismatch in recipe-map v4.2")
                 + every(30, "cut-ctl", "ERROR", "recipe lookup {n} failed: recipe-map not loaded, using fallback", start=860),
         "source": "cut-ctl", "any": ["recipe", "checksum", "設定"],
+    },
+    # ── 2026-12-19 為第 9.11 節 B（人工覆寫檔）加的：剛上線的下游還沒有任何學到的關係，只有人工 pin 連得到 ──
+    {
+        "name": "s16_pinned_new_downstream_has_the_cause",
+        "about": "只有呼叫端告警，錯誤只寫 502、沒有指名誰；原因在剛上線、沒告警的下游自己的日誌裡。兩者之間沒有任何學到的關係"
+                 "（新系統還沒接 Trace、Ontology 還沒確立），只有人工覆寫檔 pin 的一條呼叫關係",
+        "edges": [],
+        "overrides": {"pin": [{"type": "calls", "caller": "ship-web", "callee": "label-svc",
+                               "reason": "label-svc 12/18 上線，還沒接 Trace", "added_at": "2026-12-18"}]},
+        "alerts": [("ship-web", "Ship web 5xx rate", "P1", 150)],
+        "logs": every(10, "ship-web", "ERROR", "POST /api/ship/{n} returned 502 Bad Gateway", start=200)
+                + at([212], "label-svc", "ERROR", "label template v7 requires printer driver ZPL-4, installed driver is ZPL-3")
+                + every(10, "label-svc", "ERROR", "render label {n} failed: printer driver not compatible", start=205),
+        "source": "label-svc", "any": ["driver", "驅動", "ZPL", "印表機", "printer", "template", "範本"],
     },
 ]
 

@@ -24,7 +24,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from src import graph, ontology
+from src import graph, ontology, overrides
 from src.config import ConfigError, Settings
 from src.db import Database
 from src.grafana import Grafana, GrafanaError, GrafanaUnreachable
@@ -105,7 +105,20 @@ def run(settings: Settings, *, now: datetime, logs: Any, db: Database, grafana: 
     rows_to_write = ontology.score_run(existing, observed, evaluated, now)
     edges_written = db.upsert_ontology_edges(rows_to_write, run_id)
     return _finish(db, run_id, start, now, sampled=sampled, silent=silent, failed=failed, edges_written=edges_written,
-                   access_log=access_log)
+                   access_log=access_log, overrides=_review_overrides(settings, db))
+
+
+def _review_overrides(settings: Settings, db: Database) -> dict[str, Any] | None:
+    """人工覆寫檔的回頭清單（IPO-spec 第 9.11 節 B）：已經自動學到、可以刪的 pin，對不到東西的 block。只照實列出，不動覆寫檔。
+    沒設覆寫檔 = None；讀不到或格式錯 = {"error": ...}（服務那邊同樣不會套用）。"""
+    if not settings.ontology_overrides_file:
+        return None
+    try:
+        hand = overrides.read(settings.ontology_overrides_file)
+    except overrides.OverridesError as e:
+        return {"error": str(e)}
+    keys = [(e["a"], e["b"], ontology.status(e) == "確立") for e in db.all_ontology_edges() if e["kind"] == "shared_key"]
+    return overrides.review(hand, db.call_pairs(), keys)
 
 
 def _access_log(settings: Settings, db: Database, now: datetime, active_rows: dict[str, list[dict[str, Any]]],

@@ -96,7 +96,7 @@ def relation(edge: dict[str, Any]) -> dict[str, Any]:
     # 一般的呼叫：被呼叫的出問題會影響呼叫它的。經訊息佇列的反過來：送訊息的（或佇列）出問題，收的那一端才會受影響
     asynchronous = edge.get("kind") == "messaging"
     out = {"upstream": edge["caller"], "downstream": edge["callee"]} if asynchronous else {"upstream": edge["callee"], "downstream": edge["caller"]}
-    out.update({k: edge[k] for k in ("source", "last_seen", "times", *EDGE_COUNTS, "hops", *EDGE_FIELDS)
+    out.update({k: edge[k] for k in ("source", "pinned", "last_seen", "times", *EDGE_COUNTS, "hops", *EDGE_FIELDS)
                 if edge.get(k) not in (None, "")})
     return out
 

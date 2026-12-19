@@ -217,7 +217,7 @@ def scope(members: list[str], relations: list[dict[str, Any]], ontology_edges: l
     """純函式。挑出「陪查鄰居」：跟告警系統有關係、自己沒有告警的系統，回傳 (鄰居, 被上限截掉幾個)。
     relations 是 prune 的結果（db.calls_touching 的列：caller、callee、source）；評估案例的列沒有 source，記成 observed。
     有一端是告警系統的邊，另一端是一跳；其餘的邊上、還不是一跳的系統是兩跳。ontology_edges 是 db.ontology_neighbors 的結果，**只用確立的**
-    （不同天看過兩次，ontology.status）：候選的邊還可能是雜訊，不拿來擴大查詢。
+    （不同天看過兩次，ontology.status）：候選的邊還可能是雜訊，不拿來擴大查詢。人工覆寫檔 pin 的邊（帶 pinned）視同確立，via 照實帶 pinned。
     排序：呼叫關係一跳 → 兩跳 → shared_key，同一種照傳進來的順序。每個鄰居帶 via：被拉進來的所有原因。
     hosted_on 不拉鄰居（IPO-spec 第 9.11 節 A）：一台 IIS 掛十幾個站，同主機的多半無關；主機只當標籤（host_labels）。
     只決定「要不要順便查」，不拿來合併事故（R2：grouping.failing_links 不讀這裡），也不代表它跟這次有關。
@@ -237,17 +237,18 @@ def scope(members: list[str], relations: list[dict[str, Any]], ontology_edges: l
 
     # 跳數照「這條邊有沒有碰到告警系統」算，不讀列上的 hops：兩跳那條邊靠近告警系統的那一端已經是一跳的鄰居，不再多記一個兩跳的原因
     touching = [row for row in relations if row["caller"] in inside or row["callee"] in inside]
+    pinned = lambda row: {"pinned": row["pinned"]} if row.get("pinned") else {}   # 人工覆寫檔釘的（src/overrides.py）：照實帶著
     for row in touching:
         for name in (row["caller"], row["callee"]):
-            add(name, 0, {"source": row.get("source") or "observed", "hops": 1})
+            add(name, 0, {"source": row.get("source") or "observed", "hops": 1, **pinned(row)})
     one_hop = set(found)
     for row in relations:
         if row not in touching:
             for name in (row["caller"], row["callee"]):
                 if name not in one_hop:
-                    add(name, 1, {"source": row.get("source") or "observed", "hops": 2})
+                    add(name, 1, {"source": row.get("source") or "observed", "hops": 2, **pinned(row)})
     for edge in ontology_edges:
-        if status(edge) != "確立":
+        if status(edge) != "確立" and not edge.get("pinned"):   # pin 的邊視同確立：人講的，不等兩天
             continue
         if edge["kind"] == "shared_key" and (edge["a"] in inside or edge["b"] in inside):
             for name in (edge["a"], edge["b"]):
@@ -287,6 +288,8 @@ def shared_key_via(edge: dict[str, Any], neighbor: str) -> dict[str, Any]:
     ratio = (detail.get("ratio") or {}).get(f"{near}_in_{far}")
     if ratio is not None:
         out["ratio"] = ratio
+    if edge.get("pinned"):
+        out["pinned"] = edge["pinned"]
     return out
 
 

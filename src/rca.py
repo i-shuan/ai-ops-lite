@@ -104,11 +104,15 @@ class LlmOptions:
 
 def build_prompt(evidence: dict[str, Any], summary_of_evidence: str = "") -> str:
     dump = lambda x: json.dumps(x, ensure_ascii=False, indent=1)
+    # 人工覆寫檔（ontology-overrides.yaml）釘的關係：只有出現時才多一句，沒有時提示詞一字不差
+    manual = ("source 是 manual 的不是觀察到的，是人工在覆寫檔裡寫的（pinned 帶 reason 與 added_at，寫了多久要自己看）；"
+              "有 pinned 的其他來源是人工也確認過的。人寫的關係只是線索，不代表這次有呼叫、有失敗。"
+              if any(e.get("pinned") for e in evidence["edges"]) else "")
     head = f"【0. 證據概況（程式統計的事實：已有的證據；缺的、查詢失敗的、沒接的各自讓哪一種分析做不了）】\n{summary_of_evidence}\n\n" if summary_of_evidence else ""
     text = (f"{head}【1. 本次收斂的告警（依開始時間排序；values 是觸發當下規則各節點的數值）】\n{dump(evidence['anomalies'])}\n\n"
             f"【2. 系統上下游關係（upstream 的問題會影響 downstream。有 source 的是程式觀察到的：service_graph、trace＝downstream 實際呼叫過 upstream；"
             f"log＝downstream 的錯誤日誌提到過 upstream，方向不一定對。kind 是 messaging 的是經訊息佇列的非同步關係：upstream 送訊息給 downstream，"
-            f"upstream 或佇列出問題會讓 downstream 收不到或處理失敗，downstream 出問題通常不會回頭影響 upstream。requests、failed 是這段時間這條呼叫的請求數與失敗數。hops：1＝直接連到告警的系統，2＝再隔一個。有些邊另外有這段時間與事故前 {evidence.get('baseline_minutes', 30)} 分鐘（基線）的數字：rps＝每秒請求數、error_rate_pct＝失敗率（%）、p95_ms＝第 95 百分位的耗時、avg_ms＝平均耗時，加 _baseline 的是基線，_ratio＝事故期間 ÷ 基線；latency_from 是耗時取自哪一端（server＝被呼叫的自己量的，client＝呼叫的那一端量的、含網路，沒埋點的資料庫只有這一端）。p95 是從直方圖的桶內插出來的，桶寬粗時不準（比最小的那一桶還快的呼叫，彼此分不出差別），快的呼叫看平均。這些只是數字，哪一段變慢、上下游的請求量差幾倍、是不是重試放大，要你自己比對）】\n{dump(evidence['edges'])}\n\n"
+            f"upstream 或佇列出問題會讓 downstream 收不到或處理失敗，downstream 出問題通常不會回頭影響 upstream。requests、failed 是這段時間這條呼叫的請求數與失敗數。hops：1＝直接連到告警的系統，2＝再隔一個。有些邊另外有這段時間與事故前 {evidence.get('baseline_minutes', 30)} 分鐘（基線）的數字：rps＝每秒請求數、error_rate_pct＝失敗率（%）、p95_ms＝第 95 百分位的耗時、avg_ms＝平均耗時，加 _baseline 的是基線，_ratio＝事故期間 ÷ 基線；latency_from 是耗時取自哪一端（server＝被呼叫的自己量的，client＝呼叫的那一端量的、含網路，沒埋點的資料庫只有這一端）。p95 是從直方圖的桶內插出來的，桶寬粗時不準（比最小的那一桶還快的呼叫，彼此分不出差別），快的呼叫看平均。這些只是數字，哪一段變慢、上下游的請求量差幾倍、是不是重試放大，要你自己比對{'。' + manual if manual else ''}）】\n{dump(evidence['edges'])}\n\n"
             f"【3. 事故時間窗內的錯誤日誌樣本（同一種錯誤只列最早的一筆原文；similar_in_sample 是樣本裡同類的筆數）】\n"
             f"{dump(evidence['error_logs'])}\n\n"
             f"【4. 錯誤日誌裡各識別碼的出現次數】\n{dump(evidence['id_counts'])}\n\n")
@@ -138,8 +142,10 @@ def build_prompt(evidence: dict[str, Any], summary_of_evidence: str = "") -> str
                       "error_patterns": shown(n["error_patterns"])} for n in evidence["neighbors"]]
         also = ("alerting=true 的這段時間其實也在告警（屬於另一張事故），這裡一樣只查了輕量的一包；其餘"
                 if any(n.get("alerting") for n in neighbors) else "")
+        hand = ("；via 帶 pinned＝這條關係是人工在覆寫檔寫的（reason、added_at），source 是 manual 的只有人講、沒有觀察到"
+                if any(v.get("pinned") for n in neighbors for v in n["via"]) else "")
         text += (f"【3n. 陪查鄰居：{also}這些系統**沒有告警**，因為跟告警系統有關係才順便查（via＝被拉進來的原因："
-                 "service_graph、trace、log、access_log 是觀察到的呼叫關係，hops 是隔幾層；shared_key＝兩邊日誌常出現同樣的業務鍵（key 是欄位名稱））。只查了錯誤種類與事故前後的次數（" + counts_note + "）。"
+                 "service_graph、trace、log、access_log 是觀察到的呼叫關係，hops 是隔幾層；shared_key＝兩邊日誌常出現同樣的業務鍵（key 是欄位名稱）" + hand + "）。只查了錯誤種類與事故前後的次數（" + counts_note + "）。"
                  "error_patterns 是空的＝時間窗內沒有查到它的錯誤：可能真的沒有錯誤，也可能日誌沒有送進來，程式沒有分。"
                  "被拉進來不代表跟這次有關；平常就有的錯誤（new=false）不要當成這次的原因）】\n"
                  f"{dump(neighbors)}\n\n")
