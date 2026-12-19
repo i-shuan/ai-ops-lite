@@ -301,7 +301,7 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 鄰居從哪來、怎麼排：
 - `observed_calls`：沿用 `relations_for` 的結果，取邊上的系統，一跳的排在兩跳前面。
 - `ontology_edges` 的 `shared_key`：盤點 ① 成立，放行。
-- `ontology_edges` 的 `hosted_on`：跟告警主體在同一台主機的系統，**排在最後**。一台 IIS 掛十幾個站時，同主機的系統很多、多半無關，排最後就會先被上限截掉；不另設 `hosted_on` 專用的上限（五把尺第 ③ 條）。
+- ~~`ontology_edges` 的 `hosted_on`：跟告警主體在同一台主機的系統，排在最後。~~ **9.11 A 改掉了**：同主機不再拉成鄰居，主機只當標籤。
 - 數量上限是成本上限（9.7）。超過的照上面的順序截掉，被截掉幾個寫進 `notes`。
 
 一機多站的影響：同一個 IP 住了好幾個系統，從那台主機發出去的呼叫在 `access_log` 一律是 `ambiguous`、不記關係（README 第 14 節）。上游住在多站主機上時，`access_log` 拉不到它的下游，這時鄰居只能靠 `shared_key`、錯誤指名與 service graph。
@@ -534,7 +534,7 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 - **事故前的窗也壞了**：問題在事故前的窗就已經開始（下游早就死了、告警很晚才響），基準跟著變低，結果是漏報。可以改成「事故前的窗基準太低時，退回用離線比例」，但那又把不同尺度的數字拿來比，最小版先不做。
 
 
-### 9.11 草案：主機改成節點標籤、人工覆寫檔、同輪上色（A 實作中，`feat/host-label-9.11a`）
+### 9.11 草案：主機改成節點標籤、人工覆寫檔、同輪上色（A 已實作，`feat/host-label-9.11a`；B、D 還沒）
 
 > 2026-12-19。LLM 遮罩與合規交給 AI Gateway 之後，aiops-lite 本體剩這幾件。**使用者 2026-12-19 全部同意**：B 改寫 CLAUDE.md 第 3 節的「無手寫邊」，D 在 R2 記明「同輪防風暴例外」（兩處都已寫進 CLAUDE.md 與本文件第 1 節的表）。
 
@@ -544,6 +544,12 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
   - `scope` 不再從 `hosted_on` 拉鄰居（刪掉第 4 順位），邊只剩呼叫關係與 `shared_key`。
   - 告警系統與鄰居各帶 `host` 標籤（一個系統跑在多台主機上就是清單）。
   - `db.ontology_neighbors` 的 `hosted_on` 只取「這些系統自己的主機」，不再取同主機的其他系統。
+  - **實作時的取捨**：
+    - `ontology_neighbors` 改成完全不回 `hosted_on`（也就不佔它的上限），主機另外由 `db.hosted_on_edges` 取。
+    - 標籤取每個系統「快照最近一次看到的」主機（`graph.host_labels`）：`hosted_on` 邊從不刪，搬過家的舊主機全列會誤導「兩個系統在同一台」。
+    - 不要求確立：主機是同一筆日誌上寫的，不是推論。
+    - 證據多一包 `hosts`、提示詞第 3h 節；「A、B 都在 X」的判斷放在 `report.shared_hosts`（`report` 在 `graph` 下層，不能反過來 import）。
+    - 日誌沙盒與 Grafana 儀表板 `aiops-ontology-graph.json` 的關係圖也一起改：主機不畫成點和線，是節點的標籤；關係清單照樣列 `hosted_on`。
 - **同主機排查變成獨立的輔助條件，不多查**：證據裡列出告警系統各自的主機。兩個以上告警系統在同一台時，證據概況寫「A、B 都在 VWEB2001」。
   整台主機掛掉時，那幾個系統的日誌筆數會是 0，現有的「一筆日誌都沒有」已經講得出來。程式只照實列出，不判斷。
 - **代價**：同主機、沒告警、自己有新錯誤的系統（例如共用 IIS 應用程式集區）不會再被陪查。
