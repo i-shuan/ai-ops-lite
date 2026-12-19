@@ -1,0 +1,137 @@
+# Fluent Bit 通用參考範例：應用程式自己寫的文字檔（log4net、NLog、自訂格式）→ 統一欄位 → VictoriaLogs
+#
+# 這是「示範怎麼洗」的參考範例，不是哪一個系統的正式設定。示範四件事：
+#   1. 多行合併：例外的堆疊、等級和例外分在兩行時，合回同一筆（不然錯誤那一筆看不到原因）
+#   2. 等級統一成大寫：`Result[error]`、`Warning` 這類寫法 → ERROR／WARN／INFO
+#   3. 補 service.name（照檔案路徑，一個系統一個 input）、host.name、host.ip、時區
+#   4. 從訊息文字抽出業務鍵 lot_id
+# 範例假設日誌長這樣（格式是假的）：
+#   2026-12-15 23:12:05.123 Result[ERROR] track-in failed LOT=AB1234
+#   System.Security.SecurityException: Request for the permission of type ... failed.
+#      at ...
+#   2026-12-15 23:12:06.004 Result[INFO] track-in ok LOT=AB1240
+#
+# 各系統團隊要改的地方：multiline 的「新紀錄開頭」、parser 的 regex、path、service.name、Lua 的 LOT_PATTERNS。
+# **兩個系統抽出來的 lot_id 寫法要一模一樣**（大小寫、前綴、後綴）。aiops-lite 的 Ontology 快照用「值完全相同」比對兩邊有沒有共用同一批號；
+# 一邊寫 AB1234、另一邊寫 AB1234.4 就比不到。後綴算不算批號，要兩邊的團隊先講好，在這裡統一。
+#
+# **沒有實測過**（2026-12-19 寫的時候本機沒有 Fluent Bit）。需要支援 YAML 設定、multiline、Lua 行內程式（code）的版本；其他範例用 Fluent Bit 5.2.0 測過。
+# 啟動：fluent-bit -c app-text.yaml
+
+service:
+  flush: 5
+  log_level: info
+
+multiline_parsers:
+  # 「新紀錄」是以時間開頭的行；其他行（例外、堆疊）都接到前一筆後面。照現場每筆紀錄的開頭格式改
+  - name: app_multiline
+    type: regex
+    flush_timeout: 1000
+    rules:
+      - state: start_state
+        regex: '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/'
+        next_state: cont
+      - state: cont
+        regex: '/^(?!\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*/'
+        next_state: cont
+
+parsers:
+  - name: app_text
+    format: regex
+    # 時間、等級、其餘。等級寫成 Result[ERROR]、[ERROR]、ERROR 都拆得出來；照現場改
+    regex: '^(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:[.,]\d{1,6})? +(?:\w*\[)?(?<level>[A-Za-z]+)\]? +(?<body>.*)'
+    time_key: time
+    time_format: '%Y-%m-%d %H:%M:%S'
+    time_offset: '+0800'          # 文字檔寫的是本地時間、沒寫時區。不設的話會被當成 UTC，時間差 8 小時；照主機的實際時區改
+
+pipeline:
+  inputs:
+    # 一個系統一個 input：照檔案路徑決定 service.name（同一台主機上的不同系統，日誌放在不同資料夾）
+    - name: tail
+      tag: app.app-a
+      path: D:\logs\AppA\*.log
+      key: message
+      multiline.parser: app_multiline
+      db: C:\fluent-bit\app-a.db
+      read_from_head: false
+      skip_long_lines: on
+      mem_buf_limit: 20MB
+      refresh_interval: 10
+    - name: tail
+      tag: app.app-b
+      path: D:\logs\AppB\*.log
+      key: message
+      multiline.parser: app_multiline
+      db: C:\fluent-bit\app-b.db
+      read_from_head: false
+      skip_long_lines: on
+      mem_buf_limit: 20MB
+      refresh_interval: 10
+
+  filters:
+    # 拆時間與等級，保留合併後的整筆原文當 message（含例外那幾行）
+    - name: parser
+      match: app.*
+      key_name: message
+      parser: app_text
+      reserve_data: on
+      preserve_key: on
+
+    # service.name：名稱要跟 Grafana 告警規則的 service 標籤完全一樣
+    - name: modify
+      match: app.app-a
+      add: service.name app-a
+    - name: modify
+      match: app.app-b
+      add: service.name app-b
+
+    # 主機名稱與這台主機自己的 IP（別的系統的存取日誌寫的是 IP，要靠 host.ip 對回這個系統）。
+    # 環境變數由安裝 Fluent Bit 的人設定；Windows 的 COMPUTERNAME 本來就有，HOST_IP 要自己設
+    - name: modify
+      match: app.*
+      add: host.name ${COMPUTERNAME}
+    - name: modify
+      match: app.*
+      add: host.ip ${HOST_IP}
+
+    # 等級統一成大寫、抽 lot_id，最後把拆欄位用的 body 拿掉
+    - name: lua
+      match: app.*
+      call: normalize
+      code: |
+        -- 業務鍵的樣式：照各系統的寫法加，第一個對到的就用。抽出來的值兩邊要一模一樣（見檔頭說明）
+        local LOT_PATTERNS = {
+          "LOT=([%w%-]+)",        -- 鍵值對：LOT=AB1234
+          -- "lot ([%w%-]+)%.%d+", -- 嵌在字串裡、帶 .4 這種後綴時：只取前面那段（後綴算不算批號，要兩邊先講好）
+        }
+        local LEVELS = {WARNING = "WARN", ERR = "ERROR", INFORMATION = "INFO"}
+        function normalize(tag, timestamp, record)
+          local level = record["level"]
+          if level then
+            level = string.upper(level)
+            record["log.level"] = LEVELS[level] or level
+            record["level"] = nil
+          end
+          local text = record["message"] or ""
+          for _, p in ipairs(LOT_PATTERNS) do
+            local lot = string.match(text, p)
+            if lot then
+              record["lot_id"] = lot
+              break
+            end
+          end
+          record["body"] = nil
+          return 1, timestamp, record
+        end
+
+  outputs:
+    - name: http
+      match: app.*
+      host: victorialogs.corp.example
+      port: 9428
+      uri: /insert/jsonline?_stream_fields=service.name&_msg_field=message&_time_field=@timestamp
+      format: json_lines
+      json_date_key: '@timestamp'
+      json_date_format: iso8601
+      compress: gzip
+      retry_limit: 5

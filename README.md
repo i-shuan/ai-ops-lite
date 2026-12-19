@@ -333,7 +333,7 @@ Elasticsearch 用 `logs.fields.time`、`logs.fields.message` 對照。
 | 自己寫的純文字檔 | 不用 | 同上，正規表示式照實際格式寫 | 通常沒有 trace id |
 
 收集端扛得掉的：拆欄位、補統一的系統名稱、欄位改名、等級寫法統一。扛不掉的：訊息內容本身（原本只印 `Error` 的，收集端也變不出原因）。
-repo 只有 Fluent Bit 的範例（CIM、AMHS、MQ），**沒有 IIS、.NET 或 Alloy 的**；任何收集器都可以，進到資料庫後欄位對得上就好。
+repo 只有 Fluent Bit 的範例：三個系統的範例（CIM、AMHS、MQ，實測過），加上兩份通用參考範例（`iis-w3c.yaml`：照網址路徑前綴拆 `service.name`、`c-ip` 改名 `client.address`；`app-text.yaml`：多行合併、等級統一大寫、抽 `lot_id`、補主機與時區；**沒有用 Fluent Bit 實測過**）。平台只提供欄位規範與參考範例，各系統照自己的日誌改。沒有 Alloy 的範例；任何收集器都可以，進到資料庫後欄位對得上就好。
 
 ### 沒有 Trace 時
 
@@ -661,7 +661,7 @@ s11 的答案鍵 2026-11-28 改過（使用者決定）：原本只認 `MariaDb`
 | `src/outputs.py` | 183 | 事故 API、修復請求、知識庫（佔位、不重送、重試） |
 | `src/db.py` | 294 | 建表與自動補欄位 |
 
-另外：`RELEASE_NOTES.md`（版本說明）、`docs/IPO.md`（輸入／處理／輸出的資料規格，對接下游用）、`config.example.yaml`（設定的完整說明）、`deploy/helm/aiops-lite`、`deploy/fluent-bit/`（三個系統的範例）、`dashboards/`、
+另外：`RELEASE_NOTES.md`（版本說明）、`docs/IPO.md`（輸入／處理／輸出的資料規格，對接下游用）、`config.example.yaml`（設定的完整說明）、`deploy/helm/aiops-lite`、`deploy/fluent-bit/`（三個系統的範例與 IIS、應用程式文字檔兩份通用參考範例）、`dashboards/`、
 `eval/`（評估）、`tests/`（`tests/fixtures/grafana13/README.md` 寫每份錄下來的樣本怎麼錄的）、`demo/README.md`（Grafana 實際畫面）。
 
 現場導入用的兩個工具（開發工具，不進映像檔）：

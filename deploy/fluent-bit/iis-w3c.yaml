@@ -1,0 +1,114 @@
+# Fluent Bit 通用參考範例：IIS W3C 存取日誌 → 統一欄位 → VictoriaLogs（裝在每一台 IIS 主機上，只讀日誌檔）
+#
+# 這是「示範怎麼洗」的參考範例，不是哪一個系統的正式設定。各系統團隊照自己的日誌改三個地方：
+#   1. parsers 的 regex：照日誌檔開頭 `#Fields:` 那一行的欄位順序改。下面用的是 IIS 預設的 14 個欄位：
+#        #Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken
+#      範例資料（假的）：
+#        2026-12-15 15:12:03 10.0.0.21 POST /AppA/api/track - 443 - 10.0.0.35 Mozilla/5.0 - 500 0 0 1203
+#   2. Lua 裡的 PREFIXES：網址路徑前綴 → 系統名稱。一個 IIS 站台（W3SVC1）掛了好幾個系統時，靠這張表拆開。
+#   3. 要不要照狀態碼給 log.level（見 filters 的「選配」那一段）。
+#
+# 輸出的欄位照 README.md 第 9 節的統一欄位規範：@timestamp、service.name、log.level、message、host.name、host.ip、client.address。
+# 只拆欄位、改名、補欄位；不算次數、不判斷異常（那是 Grafana 規則的事）。
+#
+# **沒有實測過**（2026-12-19 寫的時候本機沒有 Fluent Bit）。需要支援 YAML 設定、multiline、Lua 行內程式（code）的版本；其他範例用 Fluent Bit 5.2.0 測過。
+# 啟動（Windows 版 Fluent Bit）：fluent-bit.exe -c iis-w3c.yaml
+
+service:
+  flush: 5
+  log_level: info
+
+parsers:
+  - name: iis_w3c
+    format: regex
+    regex: '^(?<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (?<s_ip>\S+) (?<method>\S+) (?<uri_stem>\S+) (?<uri_query>\S+) (?<s_port>\d+) (?<username>\S+) (?<c_ip>\S+) (?<user_agent>\S+) (?<referer>\S+) (?<status>\d{3}) (?<substatus>\d+) (?<win32_status>\d+) (?<time_taken>\d+)$'
+    time_key: time
+    time_format: '%Y-%m-%d %H:%M:%S'
+    # IIS W3C 的 date、time 固定是 UTC，所以這裡**不設** time_offset。
+    # 應用程式自己的文字檔通常是本地時間，要設 time_offset（見 app-text.yaml）；兩邊搞混，時間線會差 8 小時。
+    types: status:integer time_taken:integer
+
+pipeline:
+  inputs:
+    - name: tail
+      tag: iis
+      path: C:\inetpub\logs\LogFiles\W3SVC*\*.log
+      key: message                # 原始那一行放進 message（統一欄位規範的必要欄位），下面的 parser filter 保留它
+      db: C:\fluent-bit\iis.db    # 記住讀到哪裡，重啟不重送、不漏送
+      read_from_head: false
+      skip_long_lines: on
+      mem_buf_limit: 20MB
+      refresh_interval: 10
+
+  filters:
+    # W3C 檔頭的 #Software、#Version、#Date、#Fields 不是紀錄，丟掉
+    - name: grep
+      match: iis
+      exclude: message ^#
+
+    # 拆欄位，保留原始那一行當 message
+    - name: parser
+      match: iis
+      key_name: message
+      parser: iis_w3c
+      reserve_data: on
+      preserve_key: on
+
+    # 網址路徑前綴 → service.name。比對不分大小寫（IIS 的網址不分大小寫）。
+    # 系統名稱要跟 Grafana 告警規則的 service 標籤**完全一樣**，也最好跟別的系統錯誤訊息裡寫的名稱一樣
+    # （aiops-lite 靠完整名稱比對「錯誤訊息提到了哪個系統」）。對不到的記成 iis-unmapped，在 Grafana 上看得到，回頭補表。
+    - name: lua
+      match: iis
+      call: set_service
+      code: |
+        local PREFIXES = {
+          {"/appa/", "app-a"},   -- 照現場改：前綴一律寫小寫、結尾帶斜線，免得 /app 對到 /application
+          {"/appb/", "app-b"},
+        }
+        function set_service(tag, timestamp, record)
+          local stem = string.lower(record["uri_stem"] or "")
+          local name = "iis-unmapped"
+          for _, p in ipairs(PREFIXES) do
+            if string.sub(stem, 1, #p[1]) == p[1] then
+              name = p[2]
+              break
+            end
+          end
+          record["service.name"] = name
+          return 1, timestamp, record
+        end
+
+    # 選配：照狀態碼給 log.level。各系統自己決定要不要（W3C 沒有等級欄位；要不要把 5xx 當錯誤證據是寫法的決定）。
+    # 不打開的話，存取日誌一律是 INFO：aiops-lite 只拿它學「誰呼叫誰」（client.address），不當錯誤證據。
+    # - name: modify
+    #   match: iis
+    #   condition: Key_value_matches status ^5
+    #   add: log.level ERROR
+
+    # 統一欄位：來源位址、主機自己的 IP、主機名稱、沒給等級的補 INFO。
+    # 一個 modify 只寫一種動作：YAML 同一層不能有兩個一樣的鍵（寫兩個 rename，前一個會被吃掉）
+    - name: modify
+      match: iis
+      rename: c_ip client.address   # 直接連進來的那一端；經過負載平衡器時是它的位址（不讀 X-Forwarded-For）
+    - name: modify
+      match: iis
+      rename: s_ip host.ip
+    - name: modify
+      match: iis
+      add: host.name ${COMPUTERNAME}
+    - name: modify
+      match: iis
+      add: log.level INFO           # add 只在沒有這個欄位時才加：上面選配給了 ERROR 的不會被蓋掉
+
+  outputs:
+    # 跟其他範例一樣：service.name 當 stream，message 存成 _msg，@timestamp 存成 _time
+    - name: http
+      match: iis
+      host: victorialogs.corp.example
+      port: 9428
+      uri: /insert/jsonline?_stream_fields=service.name&_msg_field=message&_time_field=@timestamp
+      format: json_lines
+      json_date_key: '@timestamp'
+      json_date_format: iso8601
+      compress: gzip
+      retry_limit: 5
