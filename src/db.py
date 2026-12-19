@@ -373,19 +373,26 @@ class Database:
             rows = conn.execute(sa.select(ontology_edges).order_by(ontology_edges.c.id)).mappings().all()
         return [self._edge(r) for r in rows]
 
+    def hosted_on_edges(self, services: list[str]) -> list[dict[str, Any]]:
+        """這些系統的 hosted_on 邊（系統 → 主機）。挑哪幾台當標籤在 graph.host_labels。"""
+        if not services:
+            return []
+        with self.engine.connect() as conn:
+            rows = conn.execute(sa.select(ontology_edges).where(
+                ontology_edges.c.kind == "hosted_on", ontology_edges.c.a.in_(list(services)))
+                .order_by(ontology_edges.c.id)).mappings().all()
+        return [self._edge(r) for r in rows]
+
     def ontology_neighbors(self, services: list[str], limit: int) -> list[dict[str, Any]]:
-        """跟這些系統有關的邊：shared_key 的任一端是它；hosted_on 是它自己所在的主機，以及同一台主機上別的服務。
+        """跟這些系統有關的系統之間的邊（shared_key 的任一端是它）。hosted_on 不在這裡：主機是標籤，不是鄰居（hosted_on_edges）。
         排序只是算術、不設門檻（CLAUDE.md 第 99 節第 3 把尺）：活躍比例（runs_seen ÷ runs_both_active）由大到小，
         同比例的最近看到的在前；回傳最多 limit 條。"""
         if not services:
             return []
         with self.engine.connect() as conn:
-            hosted = sa.and_(ontology_edges.c.kind == "hosted_on", ontology_edges.c.a.in_(services))
-            hosts = [h for (h,) in conn.execute(sa.select(ontology_edges.c.b).where(hosted).distinct())]
-            rows = conn.execute(sa.select(ontology_edges).where(sa.or_(
-                sa.and_(ontology_edges.c.kind != "hosted_on",
-                        sa.or_(ontology_edges.c.a.in_(services), ontology_edges.c.b.in_(services))),
-                sa.and_(ontology_edges.c.kind == "hosted_on", ontology_edges.c.b.in_(hosts))))).mappings().all()
+            rows = conn.execute(sa.select(ontology_edges).where(
+                ontology_edges.c.kind != "hosted_on",
+                sa.or_(ontology_edges.c.a.in_(services), ontology_edges.c.b.in_(services)))).mappings().all()
         edges = [self._edge(r) for r in rows]
         for e in edges:
             e["active_ratio"] = e["runs_seen"] / e["runs_both_active"] if e["runs_both_active"] else None

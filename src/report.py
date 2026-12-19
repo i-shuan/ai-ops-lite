@@ -186,6 +186,15 @@ CAN_ANSWER = {
 }
 
 
+def shared_hosts(hosts: dict[str, list[str]], systems: list[str] | set[str]) -> dict[str, list[str]]:
+    """純函式。主機 → 跑在上面的這些系統，只留兩個以上的（例如兩個告警系統都在 VWEB2001）。只是照實列出，不判斷有沒有關係。"""
+    on: dict[str, list[str]] = {}
+    for name in sorted(set(systems)):
+        for host in hosts.get(name, []):
+            on.setdefault(host, []).append(name)
+    return {host: names for host, names in sorted(on.items()) if len(names) > 1}
+
+
 def overview(evidence: dict[str, Any], log_fields: Any, error_levels: tuple[str, ...]) -> dict[str, list[Any]]:
     """這次分析手上有什麼、缺什麼、為什麼缺。全部由程式從實際撈到的結果算出來，不經過 LLM。
     回傳四組：have（有的，白話的句子）、missing（缺的：查了但沒有，或沒有宣告）、failed（查詢失敗）、off（還沒接）。
@@ -282,6 +291,9 @@ def overview(evidence: dict[str, Any], log_fields: Any, error_levels: tuple[str,
         out["have"].append(f"陪查鄰居 {len(rows)} 個（{noisy} 個這段時間有錯誤）" if noisy else f"陪查鄰居 {len(rows)} 個（都沒有查到錯誤）")
     elif neighbors == "failed":
         out["failed"].append(("陪查鄰居", "日誌查詢失敗，原因見服務的 log"))
+    # 主機標籤：兩個以上的告警系統在同一台主機，照實列出（不判斷是不是主機的問題）
+    for host, names in shared_hosts(evidence.get("hosts") or {}, systems).items():
+        out["have"].append(f"{'、'.join(names)} 都在 {host}")
     # 缺席比對：只有過了收錄門檻的才算「有」；比了但沒有落差不列（不是缺，是正常）
     if evidence.get("absence"):
         out["have"].append(f"缺席證據 {len(evidence['absence'])} 條")

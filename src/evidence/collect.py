@@ -104,10 +104,11 @@ def relation(edge: dict[str, Any]) -> dict[str, Any]:
 def collect_evidence(incident: Incident, edges: list[dict[str, Any]], grafana: Grafana, *, logs: LogStore | None = None,
                      traces: TraceStore | None = None, id_fields: list[str], now: datetime, limits: EvidenceLimits = EvidenceLimits(),
                      metrics: MetricOptions = MetricOptions(), neighbors: list[dict[str, Any]] = (),
-                     neighbors_cut: int = 0) -> dict[str, Any]:
+                     neighbors_cut: int = 0, hosts: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """組證據：告警、關係邊、錯誤日誌與識別碼統計、關聯時間線、呼叫鏈、指標走勢，以及陪查鄰居。全部經 Grafana 的資料源代理。
     neighbors 是 graph.scope 挑出來的（沒有告警、跟告警系統有關係的系統，各帶 via），neighbors_cut 是被上限截掉幾個；
     鄰居的查詢排在告警系統的全部查詢之後，查不動不影響告警系統的證據。
+    hosts 是告警系統與鄰居的主機標籤（graph.host_labels），照抄進證據，不多查。
     logs 是 src/logs.py 的 VictoriaLogs 或 Elasticsearch，traces 是 src/traces.py 的 VictoriaTraces 或 Tempo；None = 沒接。
     這裡不管後面是哪一種：兩種來源回的日誌與 Trace 是同一種形狀。
     任何一包撈不到（沒設資料源、Grafana 回錯）都不擋分析：那一包留空，並在 notes 寫明原因。"""
@@ -125,6 +126,7 @@ def collect_evidence(incident: Incident, edges: list[dict[str, Any]], grafana: G
         "error_logs": [], "id_counts": {f: {} for f in id_fields},
         "timelines": [], "call_chains": [], "metrics": [], "notes": [],
         "error_patterns": [], "warnings": [],
+        "hosts": {name: list(h) for name, h in (hosts or {}).items()},   # 系統 → 主機（標籤，不是關係）
         # 每一包的狀態，給 overview() 用：off 沒接／failed 查詢失敗／empty 查了但沒有／ok 有
         "sources": {"logs": "off", "call_chains": "off", "metrics": "off", "neighbors": "off", "absence": "off"},
     }
