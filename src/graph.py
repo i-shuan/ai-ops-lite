@@ -251,12 +251,29 @@ def scope(members: list[str], relations: list[dict[str, Any]], ontology_edges: l
             continue
         if edge["kind"] == "shared_key" and (edge["a"] in inside or edge["b"] in inside):
             for name in (edge["a"], edge["b"]):
-                add(name, 2, {"source": "shared_key", "key": edge.get("key") or ""})
+                if name not in inside:
+                    add(name, 2, shared_key_via(edge, name))
         elif edge["kind"] == "hosted_on":
             add(edge["a"], 3, {"source": "hosted_on", "host": edge["b"]})
     ordered = sorted(found.values(), key=lambda item: item["rank"])   # sorted 是穩定的：同一種照傳進來的順序
     kept = [{"system": item["system"], "via": item["via"]} for item in ordered[:limit]]
     return kept, max(0, len(ordered) - limit)
+
+
+def shared_key_via(edge: dict[str, Any], neighbor: str) -> dict[str, Any]:
+    """一條確立的 shared_key 邊 → 鄰居的 via：鍵、兩邊各是哪個欄位（「_msg」＝訊息文字）、快照量到的平常比例
+    （告警系統的值有多少比例出現在鄰居；快照沒從這個方向比過就沒有）。缺席證據（6.4）靠 fields 知道兩邊各查哪個欄位。"""
+    detail = edge.get("detail") or {}
+    fa, _, fb = (edge.get("key") or "").partition("↔")
+    fields = {"a": fa, "b": fb, **(detail.get("key_fields") or {})}
+    near, far = ("a", "b") if neighbor == edge["b"] else ("b", "a")
+    member = edge[near]
+    out = {"source": "shared_key", "key": edge.get("key") or "", "member": member,
+           "fields": {"member": fields[near], "neighbor": fields[far]}}
+    ratio = (detail.get("ratio") or {}).get(f"{near}_in_{far}")
+    if ratio is not None:
+        out["ratio"] = ratio
+    return out
 
 
 def access_calls(rows_by_service: dict[str, list[dict[str, Any]]], owners: dict[str, set[str]],

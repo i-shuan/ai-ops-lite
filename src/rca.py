@@ -137,6 +137,14 @@ def build_prompt(evidence: dict[str, Any], summary_of_evidence: str = "") -> str
                  "error_patterns 是空的＝時間窗內沒有查到它的錯誤：可能真的沒有錯誤，也可能日誌沒有送進來，程式沒有分。"
                  "被拉進來不代表跟這次有關；平常就有的錯誤（new=false）不要當成這次的原因）】\n"
                  f"{dump(neighbors)}\n\n")
+    if evidence.get("absence"):
+        lines = [f"shared_key（{r['key']}）：{r['system']} 這段時間出現 {r['values']} 個值，{r['neighbor']} 事故前命中 "
+                 f"{round(100 * r['before_found'] / r['before_values'])}%（{r['before_found']}/{r['before_values']}），"
+                 f"事故期間命中 {round(100 * r['found'] / r['values'])}%（{r['found']}/{r['values']}）；"
+                 f"{r['neighbor']} 這段時間有其他日誌 {r['neighbor_logs']} 筆" for r in evidence["absence"]]
+        text += ("【3a. 缺席證據：告警系統這段時間出現的業務鍵，在平常會一起出現的系統裡集體找不到（程式統計，事故前是同長度的時間窗、同一套查詢；"
+                 "只有落差大到不太可能是巧合才列出）。缺席只說明這些值沒出現在那個系統，**不說明是誰的問題**：上游沒把它們送出去，下游一樣會沒有】\n"
+                 + "\n".join(lines) + "\n\n")
     if evidence.get("timelines"):
         text += ("【5. 關聯時間線：同一個批號／載具在各系統的紀錄，由舊到新（只代表先後，不代表因果；各系統時鐘可能有誤差）】\n"
                  f"{dump(evidence['timelines'])}\n\n")

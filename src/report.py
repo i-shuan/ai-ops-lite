@@ -182,6 +182,7 @@ CAN_ANSWER = {
     "呼叫鏈": "失敗的請求實際停在哪個系統（包含沒有告警的相依服務）",
     "指標走勢": "數值是怎麼變壞的（流量、佇列、資源）",
     "陪查鄰居": "沒有告警、但有關係的系統這次有沒有新的錯誤",
+    "缺席比對": "平常會一起出現的業務鍵這次有沒有在別的系統集體不見",
 }
 
 
@@ -281,6 +282,11 @@ def overview(evidence: dict[str, Any], log_fields: Any, error_levels: tuple[str,
         out["have"].append(f"陪查鄰居 {len(rows)} 個（{noisy} 個這段時間有錯誤）" if noisy else f"陪查鄰居 {len(rows)} 個（都沒有查到錯誤）")
     elif neighbors == "failed":
         out["failed"].append(("陪查鄰居", "日誌查詢失敗，原因見服務的 log"))
+    # 缺席比對：只有過了收錄門檻的才算「有」；比了但沒有落差不列（不是缺，是正常）
+    if evidence.get("absence"):
+        out["have"].append(f"缺席證據 {len(evidence['absence'])} 條")
+    elif sources.get("absence") == "failed":
+        out["failed"].append(("缺席比對", "日誌查詢失敗，原因見服務的 log"))
     return out
 
 

@@ -29,6 +29,7 @@ def evidence_grade(name: str, evidence: dict[str, Any]) -> str:
                  或別的系統的錯誤日誌原樣指名它
       indirect   名稱出現在日誌、警告、時間線、呼叫鏈、請求的日誌、指標裡（DIRECT_EVIDENCE），但不符合上面任何一條：
                  只有警告、平常就有或數不出次數的錯誤、指標變化、呼叫鏈裡不是失敗點的那幾段
+                 或缺席證據裡的鄰居（告警系統的批號在它那裡集體不見）：缺席最多間接（R4），上游沒送出去也會這樣
       inference  只出現在告警與關係邊裡，或是陪查鄰居但自己沒有查到錯誤（只因為關係被拉進來）
     評的是證據，不是推理：兩個系統互相指名對方時兩邊都是 direct，誰先誰後程式分不出來。"""
     key = name.strip().lower()
@@ -45,6 +46,8 @@ def evidence_grade(name: str, evidence: dict[str, Any]) -> str:
             if str(r.get("system", "")).lower() != key]   # 自己的日誌提到自己不算被指名
     if graph.mentions(said, {name.strip()}):
         return "direct"
+    if any(str(r.get("neighbor", "")).lower() == key for r in evidence.get("absence") or []):
+        return "indirect"   # 缺席證據不進 said、不算被指名（R4）
     visible = json.dumps({k: [{f: v for f, v in row.items() if f != "pattern"} if isinstance(row, dict) else row
                               for row in (neighbor_patterns(evidence) if k == "neighbors" else evidence.get(k) or [])]
                           for k in (*DIRECT_EVIDENCE, "neighbors")}, ensure_ascii=False).lower()

@@ -31,7 +31,7 @@ def test_scope_orders_one_hop_then_two_hops_then_shared_key_then_same_host_and_s
     edges = [onto("hosted_on", "web", "HOST1"), onto("hosted_on", "site-x", "HOST1"), onto("shared_key", "web", "mes", "lot_id↔lot_id")]
     got, cut = graph.scope(["web"], relations, edges, 10)
     assert [n["system"] for n in got] == ["api", "db", "mes", "site-x"] and cut == 0
-    assert got[2]["via"] == [{"source": "shared_key", "key": "lot_id↔lot_id"}]
+    assert got[2]["via"] == [{"source": "shared_key", "key": "lot_id↔lot_id", "member": "web", "fields": {"member": "lot_id", "neighbor": "lot_id"}}]
     assert got[3]["via"] == [{"source": "hosted_on", "host": "HOST1"}]
 
 
@@ -45,7 +45,8 @@ def test_scope_cuts_from_the_end_so_same_host_neighbors_go_first_and_says_how_ma
 def test_a_neighbor_reached_several_ways_keeps_every_reason_and_its_best_rank():
     got, _ = graph.scope(["web"], [call("web", "mes", 1)], [onto("shared_key", "mes", "web", "lot_id↔LOT"),
                                                             onto("hosted_on", "web", "H"), onto("hosted_on", "mes", "H")], 5)
-    assert got == [{"system": "mes", "via": [{"source": "service_graph", "hops": 1}, {"source": "shared_key", "key": "lot_id↔LOT"},
+    assert got == [{"system": "mes", "via": [{"source": "service_graph", "hops": 1},
+                                             {"source": "shared_key", "key": "lot_id↔LOT", "member": "web", "fields": {"member": "LOT", "neighbor": "lot_id"}},
                                              {"source": "hosted_on", "host": "H"}]}]
 
 
@@ -135,3 +136,14 @@ def test_r2_shared_key_same_host_and_access_log_never_merge_two_alerting_systems
     out = w.run(64)
     assert out["open_incidents"] == 2
     assert sorted(json.loads(r["services"]) for r in rows(w, dbmod.incidents)) == [["cim-eap"], ["mq-broker"]]
+
+
+def test_a_shared_key_neighbor_carries_which_field_to_check_on_each_side_and_the_usual_ratio():
+    """缺席證據（6.4）要知道兩邊各查哪個欄位：a、b 照字母序排，告警系統可能在任一端。比例取「告警系統的值在鄰居裡」那個方向。"""
+    edge = {**onto("shared_key", "line-ctl", "pack-svc", "lot_id↔LOT"),
+            "detail": {"key_fields": {"a": "lot_id", "b": "LOT"}, "ratio": {"a_in_b": 0.92, "b_in_a": 0.5}}}
+    [mine], _ = graph.scope(["line-ctl"], [], [edge], 5)
+    assert mine["via"] == [{"source": "shared_key", "key": "lot_id↔LOT", "member": "line-ctl",
+                            "fields": {"member": "lot_id", "neighbor": "LOT"}, "ratio": 0.92}]
+    [theirs], _ = graph.scope(["pack-svc"], [], [edge], 5)
+    assert theirs["via"][0]["fields"] == {"member": "LOT", "neighbor": "lot_id"} and theirs["via"][0]["ratio"] == 0.5

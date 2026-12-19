@@ -15,7 +15,7 @@
 | R2 | **`shared_key`、`hosted_on`、`access_log` 永遠不進 `grouping.failing_links`**（不拿來合併事故） | CLAUDE.md 第 1 節「系統關係」 |
 | R3 | **不靠時間差判方向**：不跨主機比時間先後；方向只認結構化來源（`access_log`：被呼叫端記下的來源主機）；沒有就是「方向不明」 | CLAUDE.md 第 1 節「系統關係」 |
 | R4 | **依據等級上限**：只靠 `shared_key`／`hosted_on`／`access_log` 被點名＝推測（`inference`）；缺席最多間接（`indirect`），不准變成直接 | CLAUDE.md 第 1 節「LLM 結論的規則」2、Ontology 規則 6 |
-| R5 | **不加判斷門檻**：不准有「幾分鐘內」「比例低於多少就不用」「快照超過幾天算過期」這類數字；只能排序、算術、照實列出 | CLAUDE.md 第 99 節第 3 把尺 |
+| R5 | **不加判斷門檻**：不准有「幾分鐘內」「比例低於多少就不用」「快照超過幾天算過期」這類數字；只能排序、算術、照實列出。**唯一例外**：缺席證據的收錄門檻（第 9.10 節 B，2026-12-19 使用者決定），只決定要不要交給模型 | CLAUDE.md 第 99 節第 3 把尺 |
 | R6 | **不多開 Token、不寫外部儲存**：快照只寫 aiops-lite 自己的資料庫；日誌只經 `LogStore`（Grafana 資料源代理）唯讀 | CLAUDE.md 第 1 節 |
 | R7 | **不手改快照、不加覆寫表**：切錯回頭改收集端（`deploy/fluent-bit/`）或 `src/ontology.py` 的通用規則 | CLAUDE.md 第 1 節「Ontology 快照的規則」2 |
 | R8 | **排程不進服務的工作執行緒**：K8s CronJob，同映像檔、同 `config.yaml`；部署只用 PostgreSQL，SQLite 只限本機 | CLAUDE.md 第 1 節「單副本」 |
@@ -434,10 +434,12 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
   改成只數連警告一起撈的那一次（告警系統的）。三個測試的 `sources` 預期值補上新的鍵 `neighbors`。
 
 
-### 9.10 6.4 缺席證據：最小實作計畫（一個 PR，草案，程式沒動）
+### 9.10 6.4 缺席證據：最小實作計畫（已實作，`feat/absence-6.4`）
 
 > 2026-12-19 照使用者的方向寫：分「平常學基準」與「事故時比對」兩段，只做輕量統計、嚴格防誤報、只交摘要。
-> 跟使用者提案不同的三處（A、B、C）**要使用者決定**，B 牽涉 R5 與 CLAUDE.md 第 1 節「不加門檻」。
+> 跟使用者提案不同的三處（A、B、C）**使用者 2026-12-19 同意**；B 寫進 R5 與 CLAUDE.md 第 1 節當唯一例外。
+> 實作跟下表不同的地方：事故前的命中率加一加二平滑（`(命中+1)/(比對+2)`）：不平滑的話事故前 26/26 是 100%，當下少 1 個就會被判成不可能。
+> 第 2 項 `scope` 的 via 帶 `member`、`fields`、`ratio`；第 3 項的檔名是 `src/evidence/absence.py`。
 
 **A. 比對的基準：現場量「事故前同長度的時間窗」，離線比例只拿來挑鄰居**
 - 快照已經存了包含比例（`detail.ratio` 的 `a_in_b`／`b_in_a`、`values_checked`），**離線這段不用改程式**。
