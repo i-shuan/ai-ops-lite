@@ -44,14 +44,17 @@ def test_detail_round_trips_as_json(db):
     assert db.all_ontology_edges()[0]["detail"] == detail
 
 
-def test_neighbors_include_shared_keys_and_services_on_the_same_host(db):
+def test_neighbors_are_shared_keys_only_and_hosts_come_back_separately(db):
+    """IPO-spec 第 9.11 節 A：同主機不是鄰居。hosted_on 不進 ontology_neighbors（也就不佔它的上限），另外由 hosted_on_edges 取。"""
     run = db.start_run(T0, T0, T0)
     db.upsert_ontology_edges([
         edge("hosted_on", "svc-a", "host-01"), edge("hosted_on", "svc-c", "host-01"), edge("hosted_on", "svc-x", "host-02"),
         edge("shared_key", "svc-a", "svc-b", "k"), edge("shared_key", "svc-x", "svc-y", "k"),
     ], run)
     got = {(e["kind"], e["a"], e["b"]) for e in db.ontology_neighbors(["svc-a"], 50)}
-    assert got == {("hosted_on", "svc-a", "host-01"), ("hosted_on", "svc-c", "host-01"), ("shared_key", "svc-a", "svc-b")}
+    assert got == {("shared_key", "svc-a", "svc-b")}                      # svc-c 只是同主機：不在這裡
+    assert [(e["a"], e["b"]) for e in db.hosted_on_edges(["svc-a", "svc-b"])] == [("svc-a", "host-01")]
+    assert db.hosted_on_edges([]) == []
     assert db.ontology_neighbors(["svc-b"], 50)[0]["a"] == "svc-a"   # shared_key 從 b 端也找得到
     assert db.ontology_neighbors([], 50) == []
 

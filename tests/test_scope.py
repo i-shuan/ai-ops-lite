@@ -26,28 +26,59 @@ def call(caller, callee, hops=None, source="service_graph"):
 
 # ── graph.scope（純函式）──
 
-def test_scope_orders_one_hop_then_two_hops_then_shared_key_then_same_host_and_skips_the_alerting_systems():
+def test_scope_orders_one_hop_then_two_hops_then_shared_key_and_skips_the_alerting_systems():
     relations = [call("web", "api", 1), call("api", "db", 2)]
     edges = [onto("hosted_on", "web", "HOST1"), onto("hosted_on", "site-x", "HOST1"), onto("shared_key", "web", "mes", "lot_id↔lot_id")]
     got, cut = graph.scope(["web"], relations, edges, 10)
-    assert [n["system"] for n in got] == ["api", "db", "mes", "site-x"] and cut == 0
+    assert [n["system"] for n in got] == ["api", "db", "mes"] and cut == 0        # site-x 只是同主機：不是鄰居
     assert got[2]["via"] == [{"source": "shared_key", "key": "lot_id↔lot_id", "member": "web", "fields": {"member": "lot_id", "neighbor": "lot_id"}}]
-    assert got[3]["via"] == [{"source": "hosted_on", "host": "HOST1"}]
 
 
-def test_scope_cuts_from_the_end_so_same_host_neighbors_go_first_and_says_how_many():
+def test_a_crowded_host_adds_no_neighbors_and_takes_none_of_the_limit():
+    """一台 IIS 掛 12 個站（IPO-spec 第 9.11 節 A）：同主機的站不會被拉進來，也不佔上限、不算被截掉。"""
     relations = [call("web", "api", 1)]
     same_host = [onto("hosted_on", "web", "IIS1")] + [onto("hosted_on", f"site-{i}", "IIS1") for i in range(12)]
     got, cut = graph.scope(["web"], relations, same_host, 5)
-    assert [n["system"] for n in got] == ["api", "site-0", "site-1", "site-2", "site-3"] and cut == 8
+    assert [n["system"] for n in got] == ["api"] and cut == 0
 
 
 def test_a_neighbor_reached_several_ways_keeps_every_reason_and_its_best_rank():
     got, _ = graph.scope(["web"], [call("web", "mes", 1)], [onto("shared_key", "mes", "web", "lot_id↔LOT"),
                                                             onto("hosted_on", "web", "H"), onto("hosted_on", "mes", "H")], 5)
     assert got == [{"system": "mes", "via": [{"source": "service_graph", "hops": 1},
-                                             {"source": "shared_key", "key": "lot_id↔LOT", "member": "web", "fields": {"member": "LOT", "neighbor": "lot_id"}},
-                                             {"source": "hosted_on", "host": "H"}]}]
+                                             {"source": "shared_key", "key": "lot_id↔LOT", "member": "web", "fields": {"member": "LOT", "neighbor": "lot_id"}}]}]
+
+
+# ── 主機是標籤（graph.host_labels、report.shared_hosts）──
+
+def hosted(system, host, last, *, established=False):
+    return {"kind": "hosted_on", "a": system, "b": host, "key": "", "first_seen": DAY1 if established else last,
+            "last_seen": last, "runs_seen": 2 if established else 1, "runs_both_active": 2}
+
+
+def test_host_labels_take_the_hosts_of_the_latest_snapshot_only_and_need_no_establishment():
+    edges = [hosted("web", "OLD-IIS", DAY1, established=True),               # 搬家前的主機：邊不會刪，但不是最近一次看到的
+             hosted("web", "IIS1", DAY2), hosted("web", "IIS2", DAY2),          # 同一次快照看到兩台：都列
+             hosted("mes", "APP1", DAY1),                                       # 只看過一次也算：主機是日誌上寫的，不是推論
+             hosted("other", "IIS1", DAY2),                                     # 不是要的系統
+             onto("shared_key", "web", "mes", "lot_id↔lot_id")]
+    assert graph.host_labels(edges, ["web", "mes", "db"]) == {"mes": ["APP1"], "web": ["IIS1", "IIS2"]}
+
+
+def test_overview_lists_alerting_systems_on_the_same_host_but_not_a_neighbor_on_it():
+    base = {**evidence_with([]), "anomalies": [{"system": "web"}, {"system": "api"}], "timelines": [],
+            "hosts": {"web": ["VWEB2001"], "api": ["VWEB2001", "VWEB2002"], "cache": ["VWEB2001"]}}
+    have = report.overview(base, LogFields(), ("ERROR",))["have"]
+    assert "api、web 都在 VWEB2001" in have                                   # cache 不是告警系統：不列
+    assert not any("VWEB2002" in line for line in have)
+    assert report.shared_hosts({"web": ["H"]}, ["web"]) == {}
+
+
+def test_the_prompt_lists_hosts_as_labels_only_when_there_are_any():
+    ev = {**evidence_with([]), "timelines": [], "call_chains": [], "metrics": []}
+    assert "【3h." not in rca.build_prompt(ev) and "hosted_on" not in rca.build_prompt(ev)
+    prompt = rca.build_prompt({**ev, "hosts": {"web": ["VWEB2001"]}})
+    assert "【3h. 主機" in prompt and "VWEB2001" in prompt and "不代表彼此有關係" in prompt
 
 
 def test_candidate_ontology_edges_never_widen_the_scope():
@@ -80,7 +111,7 @@ def test_a_neighbors_own_new_error_is_direct_a_usual_one_is_indirect_and_none_is
     ev = evidence_with([
         {"system": "pricing", "via": [{"source": "observed", "hops": 1}], "error_patterns": [pattern("pricing", "Login failed: password expired", True)]},
         {"system": "audit", "via": [{"source": "observed", "hops": 1}], "error_patterns": [pattern("audit", "audit queue slow", False)]},
-        {"system": "cache", "via": [{"source": "hosted_on", "host": "H"}], "error_patterns": []},
+        {"system": "cache", "via": [{"source": "shared_key", "key": "lot_id↔lot_id"}], "error_patterns": []},
     ])
     assert [evidence_grade(s, ev) for s in ("pricing", "audit", "cache")] == ["direct", "indirect", "inference"]
 
@@ -119,6 +150,22 @@ def test_a_lone_alert_gets_its_quiet_neighbors_checked_after_its_own_evidence(wo
     assert "【3n. 陪查鄰居" in prompt and '"system": "cim-eap"' in prompt and '"system": "amhs-mcs"' in prompt
     searches = w.fake.queries("sort by (_time) desc")
     assert '"mq-broker"' in searches[0] and '"mq-broker"' not in searches[-1]  # 先查告警系統，鄰居排在後面、而且不含告警系統
+
+
+def test_a_crowded_host_becomes_a_label_in_the_prompt_not_a_dozen_neighbors(world):
+    """整條流程（IPO-spec 第 9.11 節 A）：mq-broker 跟 12 個站住同一台主機。提示詞有主機標籤，同主機的站一個都沒被陪查。"""
+    w = world
+    db = dbmod.Database(w.settings.database_url)
+    run = db.start_run(T0 - timedelta(days=2), T0 - timedelta(days=1), T0)
+    db.upsert_ontology_edges([onto("hosted_on", "mq-broker", "HOST1")] + [onto("hosted_on", f"site-{i}", "HOST1") for i in range(12)], run)
+    db.close()
+    w.receive("firing_mq")
+    assert w.run(64)["status"] == "ok"
+    prompt = w.llm_calls[-1]["messages"][1]["content"]
+    hosts = prompt.split("【3h. 主機")[1].split("【")[0]
+    assert json.loads(hosts[hosts.index("{"):hosts.rindex("}") + 1]) == {"mq-broker": ["HOST1"]}
+    assert "site-" not in prompt                                             # 同主機的站：不是鄰居、也不出現在標籤裡
+    assert not any("site-" in q for q in w.fake.queries(""))                 # 也沒有替它們查日誌
 
 
 def test_r2_shared_key_same_host_and_access_log_never_merge_two_alerting_systems(world):

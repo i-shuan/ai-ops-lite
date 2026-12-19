@@ -27,7 +27,7 @@ import httpx
 import sqlalchemy as sa
 
 from src import db as dbmod
-from src import grouping, main, ontology, rca, report, snapshot
+from src import graph, grouping, main, ontology, rca, report, snapshot
 from src.config import Settings
 from src.db import Database
 from src.grafana import Grafana
@@ -164,8 +164,10 @@ class Sandbox:
         for day in self.days():   # 每一天挑出的候選鍵；同一個系統同一個欄位留最後一天的
             for c in self._candidates(settings, logs, day + timedelta(days=1)):
                 picked[(c["service"], c["field"])] = c | {"day": day.date().isoformat()}
+        names = {e["a"] for e in edges} | {e["b"] for e in edges if e["kind"] != "hosted_on"} | {c["caller"] for c in calls} | {c["callee"] for c in calls}
         return {"days": [d.date().isoformat() for d in self.days()], "runs": [_run_view(r) for r in runs],
                 "edges": _edge_rows(edges, calls, self.fields()), "lines": _lines(edges, calls, self.fields()),
+                "hosts": graph.host_labels(edges, names),
                 "candidates": [picked[k] for k in sorted(picked)], "services": self.services_view()}
 
     def _candidates(self, settings: Settings, logs: VictoriaLogs, now: datetime) -> list[dict[str, Any]]:
@@ -307,9 +309,10 @@ def _edge_rows(edges: list[dict[str, Any]], calls: list[dict[str, Any]], fields:
 
 
 def _lines(edges: list[dict[str, Any]], calls: list[dict[str, Any]], fields: dict[str, set[str]]) -> list[dict[str, Any]]:
-    """畫圖用：同一對節點（不分方向）只一條線，跟儀表板同樣的規則（顏色取最有份量的來源、全部是候選才畫虛線、箭頭照呼叫方向）。"""
+    """畫圖用：同一對節點（不分方向）只一條線，跟儀表板同樣的規則（顏色取最有份量的來源、全部是候選才畫虛線、箭頭照呼叫方向）。
+    只畫系統之間的關係：hosted_on 不畫成線，主機是節點的標籤（回傳的 hosts，IPO-spec 第 9.11 節 A）；表格照樣列出。"""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for r in _relations(edges, calls, fields):
+    for r in _relations([e for e in edges if e["kind"] != "hosted_on"], calls, fields):
         groups.setdefault(tuple(sorted((r["source"], r["target"]))), []).append(r)
     out = []
     for members in groups.values():

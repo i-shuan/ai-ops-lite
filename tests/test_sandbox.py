@@ -157,6 +157,9 @@ def test_the_snapshot_is_the_same_as_snapshot_run_on_the_same_rows(sandbox, tmp_
     assert {("hosted_on", "web-portal", "app-01"), ("hosted_on", "lot-gw", "app-02"), ("hosted_on", "recipe-svc", "app-03"),
             ("access_log", "lot-gw", "recipe-svc")} <= kinds
     assert any(e["kind"] == "shared_key" and e["state"].startswith("確立") for e in result["edges"])
+    # 關係圖只畫系統之間的線；主機是節點的標籤（IPO-spec 第 9.11 節 A），表格照樣列 hosted_on
+    assert not any(l["target"].startswith("host:") or l["source"].startswith("host:") for l in result["lines"])
+    assert result["hosts"] == {"lot-gw": ["app-02"], "recipe-svc": ["app-03"], "web-portal": ["app-01"]}
     assert result["days"] == ["2026-12-16", "2026-12-17"] and len(result["runs"]) == 2
     assert {c["service"] for c in result["candidates"]} >= {"recipe-svc"}
     # 鍵在哪裡講清楚：lot-gw 是純文字日誌，lot_id 是 Ontology 從訊息的 key=值 拆出來的，不是結構化欄位

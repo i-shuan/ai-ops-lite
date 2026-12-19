@@ -301,7 +301,7 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 鄰居從哪來、怎麼排：
 - `observed_calls`：沿用 `relations_for` 的結果，取邊上的系統，一跳的排在兩跳前面。
 - `ontology_edges` 的 `shared_key`：盤點 ① 成立，放行。
-- `ontology_edges` 的 `hosted_on`：跟告警主體在同一台主機的系統，**排在最後**。一台 IIS 掛十幾個站時，同主機的系統很多、多半無關，排最後就會先被上限截掉；不另設 `hosted_on` 專用的上限（五把尺第 ③ 條）。
+- ~~`ontology_edges` 的 `hosted_on`：跟告警主體在同一台主機的系統，排在最後。~~ **9.11 A 改掉了**：同主機不再拉成鄰居，主機只當標籤。
 - 數量上限是成本上限（9.7）。超過的照上面的順序截掉，被截掉幾個寫進 `notes`。
 
 一機多站的影響：同一個 IP 住了好幾個系統，從那台主機發出去的呼叫在 `access_log` 一律是 `ambiguous`、不記關係（README 第 14 節）。上游住在多站主機上時，`access_log` 拉不到它的下游，這時鄰居只能靠 `shared_key`、錯誤指名與 service graph。
@@ -534,7 +534,7 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 - **事故前的窗也壞了**：問題在事故前的窗就已經開始（下游早就死了、告警很晚才響），基準跟著變低，結果是漏報。可以改成「事故前的窗基準太低時，退回用離線比例」，但那又把不同尺度的數字拿來比，最小版先不做。
 
 
-### 9.11 草案：主機改成節點標籤、人工覆寫檔、告警風暴（同輪上色＋每輪上限）（程式沒動）
+### 9.11 草案：主機改成節點標籤、人工覆寫檔、同輪上色（A 已實作，`feat/host-label-9.11a`；B、D 還沒）
 
 > 2026-12-19。LLM 遮罩與合規交給 AI Gateway 之後，aiops-lite 本體剩這幾件。**使用者 2026-12-19 全部同意**：B 改寫 CLAUDE.md 第 3 節的「無手寫邊」，D 在 R2 記明「同輪防風暴例外」（兩處都已寫進 CLAUDE.md 與本文件第 1 節的表）。
 
@@ -544,6 +544,12 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
   - `scope` 不再從 `hosted_on` 拉鄰居（刪掉第 4 順位），邊只剩呼叫關係與 `shared_key`。
   - 告警系統與鄰居各帶 `host` 標籤（一個系統跑在多台主機上就是清單）。
   - `db.ontology_neighbors` 的 `hosted_on` 只取「這些系統自己的主機」，不再取同主機的其他系統。
+  - **實作時的取捨**：
+    - `ontology_neighbors` 改成完全不回 `hosted_on`（也就不佔它的上限），主機另外由 `db.hosted_on_edges` 取。
+    - 標籤取每個系統「快照最近一次看到的」主機（`graph.host_labels`）：`hosted_on` 邊從不刪，搬過家的舊主機全列會誤導「兩個系統在同一台」。
+    - 不要求確立：主機是同一筆日誌上寫的，不是推論。
+    - 證據多一包 `hosts`、提示詞第 3h 節；「A、B 都在 X」的判斷放在 `report.shared_hosts`（`report` 在 `graph` 下層，不能反過來 import）。
+    - 日誌沙盒與 Grafana 儀表板 `aiops-ontology-graph.json` 的關係圖也一起改：主機不畫成點和線，是節點的標籤；關係清單照樣列 `hosted_on`。
 - **同主機排查變成獨立的輔助條件，不多查**：證據裡列出告警系統各自的主機。兩個以上告警系統在同一台時，證據概況寫「A、B 都在 VWEB2001」。
   整台主機掛掉時，那幾個系統的日誌筆數會是 0，現有的「一筆日誌都沒有」已經講得出來。程式只照實列出，不判斷。
 - **代價**：同主機、沒告警、自己有新錯誤的系統（例如共用 IIS 應用程式集區）不會再被陪查。
@@ -569,15 +575,15 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
   - **坑**：ConfigMap 用 `subPath` 掛載的話，檔案永遠不會更新，要整個目錄掛。kubelet 同步大約要一分鐘，所以緊急封鎖不是秒級。
 - **CLAUDE.md 第 3 節改寫**：「無手寫邊」改成「手寫只准寫在 `ontology-overrides.yaml`（`pin`／`block`），只影響查證範圍、永不合併；資料庫照舊禁手改」。
 
-**C. 每輪分析上限（孤島風暴的兜底）**
-- `max_analyses_per_round`：一輪最多分析幾張事故，照嚴重度、開始時間排。其餘的註記先寫 `[未經分析]`「排隊中」，交給既有的 `needs_followup` 下一輪接著做。
-- 這是成本上限，R5 允許：上限 ×（最慢一張的查詢＋LLM 逾時）要小於 `healthcheck.stuck_seconds`，不然 Kubernetes 會判卡死、重啟，重啟後又卡死。啟動時檢查這個不等式，超過就報設定錯誤。
-- 對付的是圖上互不相連的風暴（網路、DNS 掛掉，十幾個系統各自告警）：這種情況 D 消不掉。
+**C. 每輪分析上限：不做（使用者 2026-12-19 決定）**
+- 告警風暴只靠 D。圖上互不相連的大量孤島同時告警（網路、DNS 掛掉），D 消不掉，程式內**不設上限、不排隊**，由基礎設施層扛：調大 `healthcheck.stuck_seconds`。
+- **坑（已查程式）**：一輪的結果要整輪跑完才寫進資料庫（`main._write_out`），收件匣的告警也是那時才刪。一輪被 Kubernetes 重啟（存活探針：`/healthz` 卡超過 `stuck_seconds` 後約 45 秒）的話，這一輪全部白做，重啟後從頭再跑同樣長的一輪，**會一直重啟、一條註記都寫不出去**，不是變慢而已。
+  所以「K8s 重啟」不是兜底；真的會撐過去的只有「`stuck_seconds` 大於一輪最長的耗時」。最長大約是事故數 ×（日誌查詢逾時＋LLM 逾時 60 秒）。
 
 **D. 同輪上色（連通風暴：圖上連在一起的告警，同一輪只分析一次）**
 - **前提是 A 先做**：主機不再是陪查來源，上色才不會把同主機的十幾個站一起吞掉。D 依賴 A，不能比 A 早上線。
 - **怎麼做**（`main.process` 的分析迴圈）：
-  1. 這一輪要分析的事故照嚴重度、開始時間排序（跟 C 同一個順序）。順序決定誰是主事故，所以一定要固定。
+  1. 這一輪要分析的事故照嚴重度、開始時間排序。順序決定誰是主事故，所以一定要固定。
   2. 分析完事故 X，把 X 這次的陪查鄰居（6.2 的 `neighbors`，經 6.4 比對的也在裡面）放進**這一輪**的已上色集合，記下「被 X 上色」。
   3. 輪到事故 Y 時，如果 Y 的**每一個**系統都已上色，就不查日誌、不問 LLM，直接附掛到 X。只要有一個系統沒上色，就照常分析。
   4. 上色集合只活在這一輪的記憶體裡，不設 TTL（R5），這一輪結束就丟。
@@ -592,9 +598,9 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 - **R2 的例外（使用者 2026-12-19 決定）**：同一輪裡，跟另一張事故有學到的關係（呼叫關係、`shared_key`）的告警，可以不另外分析、附掛過去。
   - 代價是刻意接受的：同一個 debounce 時間窗內，相鄰的系統剛好**獨立**壞掉，會被附掛、不會獨立分析，要等它的成員變了或主事故結案。
   - 只影響「要不要另外分析」，不合併事故，也不改 `failing_links`。
-- **跨輪不上色**：風暴拖得比 debounce 長時，後面進來的告警在下一輪照常分析。這是安全的方向：會多分析，不會少分析，C 的上限防它卡死。
+- **跨輪不上色**：風暴拖得比 debounce 長時，後面進來的告警在下一輪照常分析。這是安全的方向：會多分析，不會少分析（卡死的風險見 C）。
 
-**實作項目（A、B、C 可以分開成三個 PR；D 依賴 A）**
+**實作項目（A、B 可以分開成兩個 PR；D 依賴 A）**
 
 | # | 件 | 檔案 | 做什麼 |
 |---|---|---|---|
@@ -604,7 +610,6 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 | 4 | B | `src/main.py`、`eval/run.py`、`tools/sandbox` | 每輪重讀覆寫檔、疊合；格式錯寫進這一輪的錯誤 |
 | 5 | B | `src/snapshot.py`、`src/db.py` | `ontology_runs` 多記可以刪的 `pin` 與對不到東西的 `block` |
 | 6 | B | `tests/` | 疊合的三種情境；`block` 兩個方向；格式錯不套用；`pin` 只拉進範圍、不合併（R2）、等級是推測 |
-| 7 | C | `src/main.py`、`src/config.py`、`src/report.py` | 每輪上限、排序、「排隊中」的註記；啟動時檢查上限與逾時的不等式 |
 | 8 | D | `src/main.py`、`src/db.py`、`src/grouping.py` | 同輪上色集合；`incidents.attached_to`（新欄位，舊表自動補欄位）；成員變了或主事故結案就解除 |
 | 9 | D | `src/evidence/collect.py`、`src/rca.py`、`src/report.py` | 同輪也在告警的鄰居標 `alerting: true`、提示詞照實寫；附掛的註記第 2 行與連結 |
 | 10 | D | `tests/` | 連通的兩張只分析一次；有一個系統沒上色就照常分析；下一輪不會重新分析附掛的；成員變了、主事故結案就解除；`failing_links` 沒有被改到（R2 只例外在分析，不在合併） |
@@ -612,5 +617,5 @@ def ontology_neighbors(self, services: list[str], limit: int) -> list[dict]   # 
 
 **驗證**：
 - A 跑評估改前改後：評估案例沒有 `hosted_on`，預期不變，有變就是副作用。
-- B、C 不動提示詞與證據內容，跑 pytest，加一題「`pin` 補上冷啟動的下游」的評估案例。
+- B 不動提示詞與證據內容，跑 pytest，加一題「`pin` 補上冷啟動的下游」的評估案例。
 - D 會改提示詞（`alerting: true`），要跑評估改前改後。評估一次只跑一張事故，量不到附掛本身，附掛只能靠 `test_main` 那種整輪的測試。

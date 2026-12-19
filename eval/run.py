@@ -125,8 +125,9 @@ def build_evidence(scenario: dict, grafana: Grafana, store, now: datetime, setti
             "runs_seen": 2, "runs_both_active": 2}
     onto = [{**seen, "key": "", "detail": {}, **e} for e in scenario.get("ontology", [])]
     neighbors, cut = graph.scope(incident.services, edges, onto, settings.evidence.max_neighbors)
+    systems = list(incident.services) + [n["system"] for n in neighbors]
     evidence = gather.collect_evidence(incident, edges, grafana, logs=store, id_fields=list(settings.id_fields), now=now, limits=settings.evidence,
-                                       neighbors=neighbors, neighbors_cut=cut)
+                                       neighbors=neighbors, neighbors_cut=cut, hosts=graph.host_labels(onto, systems))
     overview = report.overview_text(report.overview(evidence, store.fields, settings.evidence.error_levels))
     return evidence, overview
 

@@ -209,20 +209,16 @@ function render() {   // 檔案或設定一改就呼叫：上一次的快照結�
   $("#days").textContent = (state.days || []).length ? `資料涵蓋 ${state.days.length} 天（UTC 日期）：${state.days.join("、")}；每天一次，now ＝那天結束` : "";
 }
 
-const COLORS = { service_graph: "#5794F2", trace: "#73BF69", access_log: "#B877D9", log: "#FF9830", shared_key: "#F2CC0C", hosted_on: "#8E8E8E" };
-const LABELS = { access_log: "存取日誌（呼叫）", shared_key: "共用業務鍵（方向不明）", hosted_on: "住在這台主機" };
+const COLORS = { service_graph: "#5794F2", trace: "#73BF69", access_log: "#B877D9", log: "#FF9830", shared_key: "#F2CC0C" };
+const LABELS = { access_log: "存取日誌（呼叫）", shared_key: "共用業務鍵（方向不明）" };
 
-function graph(lines) {
+// 只畫系統之間的關係；主機是節點的標籤（系統名字底下的灰字），不是一個點、也不是一條線
+function graph(lines, hostsOf) {
   const ids = [...new Set(lines.flatMap((l) => [l.source, l.target]))];
-  const svcs = ids.filter((i) => i.startsWith("svc:")).sort(), hosts = ids.filter((i) => i.startsWith("host:")).sort();
+  const svcs = ids.filter((i) => i.startsWith("svc:")).sort();
   const W = 900, H = Math.max(420, 140 + svcs.length * 28), cx = W / 2, cy = H / 2, R = Math.min(cy - 90, 260);
   const pos = {};
   svcs.forEach((id, i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / svcs.length; pos[id] = [cx + R * Math.cos(a), cy + R * Math.sin(a), a]; });
-  hosts.forEach((id, i) => {   // 主機放在它的第一個系統外側、往旁邊偏一點，不壓到系統的名字
-    const owner = lines.find((l) => l.target === id)?.source;
-    const a = owner && pos[owner] ? pos[owner][2] + 0.45 : (2 * Math.PI * i) / hosts.length;
-    pos[id] = [cx + (R + 60) * Math.cos(a), cy + (R + 60) * Math.sin(a), a];
-  });
   const edge = (l) => {
     const [x1, y1] = pos[l.source], [x2, y2] = pos[l.target];
     const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy) || 1, pad = 14;
@@ -232,17 +228,18 @@ function graph(lines) {
       <title>${esc(l.label + "\n" + l.details.join("\n"))}</title></line>`;
   };
   const node = (id) => {
-    const [x, y, a] = pos[id], host = id.startsWith("host:"), name = id.slice(id.indexOf(":") + 1);
-    const c = Math.cos(a), s = Math.sin(a), d = host ? 12 : 18;   // 名字往圓的外側放
+    const [x, y, a] = pos[id], name = id.slice(id.indexOf(":") + 1), hosts = (hostsOf || {})[name] || [];
+    const c = Math.cos(a), s = Math.sin(a), d = 18;   // 名字往圓的外側放
     const anchor = c > 0.3 ? "start" : c < -0.3 ? "end" : "middle";
-    return `<circle cx="${x}" cy="${y}" r="${host ? 7 : 11}" fill="${host ? "#8E8E8E" : "#3F5BA9"}"><title>${esc(name)}</title></circle>
-      <text x="${x + c * d}" y="${y + s * d + 4}" text-anchor="${anchor}" ${host ? 'fill="#656d76"' : ""}>${esc(name)}</text>`;
+    const tag = hosts.length ? `<text x="${x + c * d}" y="${y + s * d + 18}" text-anchor="${anchor}" fill="#656d76" font-size="11">${esc(hosts.join("、"))}</text>` : "";
+    return `<circle cx="${x}" cy="${y}" r="11" fill="#3F5BA9"><title>${esc(name + (hosts.length ? "\n主機：" + hosts.join("、") : ""))}</title></circle>
+      <text x="${x + c * d}" y="${y + s * d + 4}" text-anchor="${anchor}">${esc(name)}</text>${tag}`;
   };
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;border:1px solid var(--line);border-radius:6px">
     <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#656d76"/></marker></defs>
     ${lines.map(edge).join("")}${ids.map(node).join("")}</svg>
     <div class="legend">${Object.entries(LABELS).map(([k, v]) => `<span><i style="border-color:${COLORS[k]}"></i>${v}</span>`).join("")}
-      <span><i style="border-top-style:dashed;border-color:#656d76"></i>虛線＝全部都還是候選（只在一次排程看過）</span><span>滑鼠停在線上看細節</span></div>`;
+      <span><i style="border-top-style:dashed;border-color:#656d76"></i>虛線＝全部都還是候選（只在一次排程看過）</span><span>名字底下的灰字＝主機（快照最近一次看到的）</span><span>滑鼠停在線上看細節</span></div>`;
 }
 
 $("#run").onclick = async () => {
@@ -262,7 +259,7 @@ $("#run").onclick = async () => {
       <h3>每次排程（${r.runs.length} 次）</h3>
       <table><tr><th>時間窗</th><th>每個系統抽了幾筆</th><th>靜默</th><th>查失敗</th><th>寫了幾條邊</th><th>存取日誌的來源位址</th></tr>${runs}</table>
       <h3>學到的關係（${r.edges.length} 條）</h3>
-      ${r.lines.length ? graph(r.lines) : '<p class="muted">一條都沒有</p>'}
+      ${r.lines.length ? graph(r.lines, r.hosts) : '<p class="muted">一條都沒有</p>'}
       <table style="margin-top:10px"><tr><th>種類</th><th>一端</th><th>另一端</th><th>說明</th><th>狀況</th></tr>${edges}</table>
       <h3>候選業務鍵（${r.candidates.length} 個）</h3>
       <p class="muted">每個系統挑出的「像業務鍵」的欄位，快照拿它到別的系統反查。例子的值只顯示在這裡，正式的快照算完比例就丟、不落地。</p>

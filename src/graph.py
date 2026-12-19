@@ -218,8 +218,8 @@ def scope(members: list[str], relations: list[dict[str, Any]], ontology_edges: l
     relations 是 prune 的結果（db.calls_touching 的列：caller、callee、source）；評估案例的列沒有 source，記成 observed。
     有一端是告警系統的邊，另一端是一跳；其餘的邊上、還不是一跳的系統是兩跳。ontology_edges 是 db.ontology_neighbors 的結果，**只用確立的**
     （不同天看過兩次，ontology.status）：候選的邊還可能是雜訊，不拿來擴大查詢。
-    排序：呼叫關係一跳 → 兩跳 → shared_key → hosted_on，同一種照傳進來的順序。hosted_on 排最後：一台主機掛十幾個系統時，
-    同主機的多半無關，排最後就先被上限截掉（不另設 hosted_on 專用的上限）。每個鄰居帶 via：被拉進來的所有原因。
+    排序：呼叫關係一跳 → 兩跳 → shared_key，同一種照傳進來的順序。每個鄰居帶 via：被拉進來的所有原因。
+    hosted_on 不拉鄰居（IPO-spec 第 9.11 節 A）：一台 IIS 掛十幾個站，同主機的多半無關；主機只當標籤（host_labels）。
     只決定「要不要順便查」，不拿來合併事故（R2：grouping.failing_links 不讀這裡），也不代表它跟這次有關。
     limit 是查詢量的上限（logs.max_neighbors）；0 = 不查鄰居。"""
     if limit <= 0:
@@ -253,11 +253,25 @@ def scope(members: list[str], relations: list[dict[str, Any]], ontology_edges: l
             for name in (edge["a"], edge["b"]):
                 if name not in inside:
                     add(name, 2, shared_key_via(edge, name))
-        elif edge["kind"] == "hosted_on":
-            add(edge["a"], 3, {"source": "hosted_on", "host": edge["b"]})
     ordered = sorted(found.values(), key=lambda item: item["rank"])   # sorted 是穩定的：同一種照傳進來的順序
     kept = [{"system": item["system"], "via": item["via"]} for item in ordered[:limit]]
     return kept, max(0, len(ordered) - limit)
+
+
+def host_labels(edges: list[dict[str, Any]], systems: list[str] | set[str]) -> dict[str, list[str]]:
+    """純函式。系統 → 它跑在哪幾台主機（hosted_on 邊，db.hosted_on_edges 的形狀）。主機是節點的標籤，不是系統之間的邊。
+    只取每個系統**最近一次快照看到的**主機（last_seen 最新的那一批：同一次排程寫的 last_seen 一樣）：hosted_on 邊從不刪，
+    系統搬過主機的話舊主機也還在表上，全列會誤導「兩個系統在同一台」。不要求確立：主機是同一筆日誌上寫的，不是推論出來的。
+    沒有 hosted_on 的系統不出現在回傳裡。"""
+    wanted, latest = set(systems), {}
+    for e in edges:
+        if e.get("kind") == "hosted_on" and e["a"] in wanted:
+            latest[e["a"]] = max(latest.get(e["a"], ""), str(e.get("last_seen") or ""))
+    out: dict[str, set[str]] = {}
+    for e in edges:
+        if e.get("kind") == "hosted_on" and e["a"] in wanted and str(e.get("last_seen") or "") == latest[e["a"]]:
+            out.setdefault(e["a"], set()).add(e["b"])
+    return {name: sorted(hosts) for name, hosts in sorted(out.items())}
 
 
 def shared_key_via(edge: dict[str, Any], neighbor: str) -> dict[str, Any]:
