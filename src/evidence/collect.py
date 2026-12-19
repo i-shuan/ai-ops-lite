@@ -16,12 +16,14 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from src import promql
+from src.evidence import absence as gone
 from src.evidence.logprep import (count_ids, dig, earliest_patterns, group_by_pattern, merge_samples, message_of, number_ranges,
                                   pattern_words, patterns_to_compare, stamp, time_of)
 from src.evidence.traceprep import linked_spans, summarize_trace
 from src.grafana import Grafana, GrafanaError, GrafanaUnreachable
 from src.graph import EDGE_COUNTS, EDGE_FIELDS
 from src.grouping import Incident
+from src.ontology import MESSAGE_KEY
 from src.logs import ERROR_LEVELS, MESSAGE_FIELD, TIME_FIELD, WARN_LEVELS, LogFields, LogStore
 from src.times import iso_seconds
 from src.traces import TraceStore
@@ -53,6 +55,12 @@ class EvidenceLimits:
     warn_levels: tuple[str, ...] = WARN_LEVELS   # 日誌等級是這些值算警告；空的 = 不撈警告
     max_warn_patterns: int = 5           # 最多給 LLM 看幾種警告；0 = 不撈警告
     max_neighbors: int = 5               # 陪查鄰居最多幾個（沒有告警、跟告警系統有關係的系統，只查錯誤種類與事故前後的次數）；0 = 不查
+    max_absence_checks: int = 2          # 缺席證據最多比幾個鄰居（陪查鄰居裡經確立的 shared_key 進來的）；0 = 不做
+    absence_sample_size: int = 500       # 告警系統每個時間窗抽幾筆日誌來取業務鍵的值
+    absence_max_values: int = 50         # 每個時間窗最多拿幾個不重複的值去鄰居反查
+    absence_tolerance_seconds: int = 60  # 窗尾扣掉幾秒不取值、鄰居往前多查幾秒（兩邊處理同一批號的時間差）
+    absence_alpha: float = 0.001         # 收錄門檻：照事故前的命中率，當下命中這麼少的機率小於它才寫進證據（R5 的例外，未驗證泛化）
+    absence_min_values: int = 5          # 收錄門檻：事故前與當下都至少要有幾個不重複的值（未驗證泛化）
 
 
 SERVICE_PLACEHOLDER = "$service"   # 指標查詢裡的這個字會換成系統名稱
@@ -118,7 +126,7 @@ def collect_evidence(incident: Incident, edges: list[dict[str, Any]], grafana: G
         "timelines": [], "call_chains": [], "metrics": [], "notes": [],
         "error_patterns": [], "warnings": [],
         # 每一包的狀態，給 overview() 用：off 沒接／failed 查詢失敗／empty 查了但沒有／ok 有
-        "sources": {"logs": "off", "call_chains": "off", "metrics": "off", "neighbors": "off"},
+        "sources": {"logs": "off", "call_chains": "off", "metrics": "off", "neighbors": "off", "absence": "off"},
     }
     trace_ids: list[str] = []
     if logs is not None:
@@ -135,6 +143,8 @@ def collect_evidence(incident: Incident, edges: list[dict[str, Any]], grafana: G
         _collect_metrics(evidence, incident, grafana, metrics, end)
     if logs is not None and neighbors:
         _collect_neighbors(evidence, incident, logs, list(neighbors), neighbors_cut, start, end, limits)
+        if limits.max_absence_checks > 0 and evidence["sources"]["neighbors"] in ("ok", "empty"):
+            _collect_absence(evidence, incident, logs, start, end, limits)
     evidence["window"] = {"start": iso(start), "end": iso(end)}
     return evidence
 
@@ -441,6 +451,64 @@ def _collect_neighbors(evidence: dict[str, Any], incident: Incident, store: LogS
     if "count_windows" not in evidence and found:
         evidence["count_windows"] = {"during_minutes": max(1, round((end - start).total_seconds() / 60)),
                                      "before_minutes": limits.baseline_minutes}
+
+
+def _absence_jobs(evidence: dict[str, Any], limit: int) -> list[dict[str, Any]]:
+    """要比對缺席的 (告警系統, 欄位, 鄰居, 欄位)：陪查鄰居裡經確立的 shared_key 進來、告警系統那一側是結構化欄位的
+    （訊息文字裡的值要 regex 抽，那是收集端的事）。照快照的平常比例由大到小，最多 limit 個鄰居。"""
+    jobs = [{"system": via["member"], "field": via["fields"]["member"], "neighbor": n["system"],
+             "neighbor_field": "" if via["fields"]["neighbor"] == MESSAGE_KEY else via["fields"]["neighbor"],
+             "key": via["key"], "ratio": via.get("ratio")}
+            for n in evidence.get("neighbors") or [] for via in n["via"]
+            if via.get("source") == "shared_key" and via.get("fields") and via["fields"]["member"] not in ("", MESSAGE_KEY)]
+    jobs.sort(key=lambda j: -(j["ratio"] or 0))
+    picked: dict[str, dict[str, Any]] = {}
+    for job in jobs:   # 一個鄰居只比一次（比例最高的那條鍵）
+        picked.setdefault(job["neighbor"], job)
+    return list(picked.values())[:limit]
+
+
+def _collect_absence(evidence: dict[str, Any], incident: Incident, store: LogStore, start: datetime, end: datetime,
+                     limits: EvidenceLimits) -> None:
+    """缺席證據（IPO-spec 第 9.10 節）：告警系統這段時間出現的業務鍵，在鄰居裡集體找不到。最後才做，鄰居那一包之後。
+    基準是事故前同長度的時間窗，用同一套查詢現量（快照存的是 24 小時的比例，尺度不同，只拿來排序）。
+    查詢：告警系統抽樣 2 次（事故窗、事故前窗，所有鄰居共用）；每個鄰居反查 2 次、數日誌 1 次。最多 max_absence_checks 個鄰居。
+    過了收錄門檻（absence.judge）才寫進 absence；鄰居一筆日誌都沒有是資料缺口，只寫 notes；其餘什麼都不寫（不把雜訊交給模型）。"""
+    jobs = _absence_jobs(evidence, limits.max_absence_checks)
+    if not jobs:
+        return
+    tol = timedelta(seconds=limits.absence_tolerance_seconds)
+    length = end - start
+    windows = {"now": (start, end), "before": (start - length, start)}
+    members = list(dict.fromkeys(j["system"] for j in jobs))
+    rows_out: list[dict[str, Any]] = []
+    try:
+        samples = {name: store.sample(members, a, b, limits.absence_sample_size) for name, (a, b) in windows.items()}
+        for job in jobs:
+            counted = {}
+            for name, (a, b) in windows.items():
+                values = gone.values_in(samples[name].get(job["system"], []), job["field"], b - tol, limits.absence_max_values)
+                counts = store.count_values(values, [job["neighbor"]], a - tol, b, job["neighbor_field"])
+                counted[name] = (gone.hits(values, counts, job["neighbor"]), len(values))
+            neighbor_logs = store.count_logs([job["neighbor"]], start - tol, end)["services"]
+            (now_hits, now_n), (before_hits, before_n) = counted["now"], counted["before"]
+            verdict = gone.judge(now_hits=now_hits, now_values=now_n, before_hits=before_hits, before_values=before_n,
+                                 neighbor_logs=neighbor_logs, alpha=limits.absence_alpha, min_values=limits.absence_min_values)
+            if verdict == "absent":
+                rows_out.append({"system": job["system"], "neighbor": job["neighbor"], "key": job["key"],
+                                 "values": now_n, "found": now_hits, "before_values": before_n, "before_found": before_hits,
+                                 "neighbor_logs": neighbor_logs})
+            elif verdict == "gap":
+                evidence["notes"].append(f"缺席比對：{job['neighbor']} 這段時間一筆日誌都沒有（資料缺口，分不出是沒送日誌還是停了），"
+                                         f"{job['system']} 的 {job['key'].split('↔')[0]} 沒辦法比")
+    except GrafanaError as e:
+        log.warning("事故 %s 的缺席比對查詢失敗：%s", incident.uid, e)
+        evidence["sources"]["absence"] = "failed"
+        evidence["notes"].append(f"缺席比對的日誌查詢失敗：{e}")
+        return
+    evidence["sources"]["absence"] = "ok" if rows_out else "empty"
+    if rows_out:
+        evidence["absence"] = rows_out
 
 
 MAX_LINKED_TRACES = 3   # 一條 Trace 最多追幾條它連結到的 Trace（訊息佇列的發送端）。查詢量的上限，未驗證泛化

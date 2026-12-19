@@ -64,6 +64,12 @@ logs:                                    # 整段可以不寫：沒設 datasourc
   # window_padding_minutes: 10           # 事故開始時間往前多看幾分鐘（錯誤日誌常比告警早出現）
   # max_neighbors: 5                     # 陪查鄰居最多幾個：沒有告警、但跟告警系統有關係的系統（呼叫關係、確立的 shared_key／hosted_on），
   #                                      # 只查錯誤種類與事故前後的次數（多三次日誌查詢，不管幾個）。查詢量的上限；0 = 不查
+  # max_absence_checks: 2                # 缺席證據最多比幾個鄰居（經確立的 shared_key 進來的陪查鄰居）；0 = 不做。每個鄰居 3 次查詢，另外共用 2 次
+  # absence_sample_size: 500             # 告警系統每個時間窗抽幾筆日誌來取業務鍵的值
+  # absence_max_values: 50               # 每個時間窗最多拿幾個不重複的值去鄰居反查
+  # absence_tolerance_seconds: 60        # 窗尾扣掉幾秒不取值、鄰居往前多查幾秒（兩邊處理同一批號的時間差）
+  # absence_alpha: 0.001                 # 收錄門檻：照事故前同長度的時間窗的命中率，當下命中這麼少的機率小於它才交給 LLM（未驗證泛化）
+  # absence_min_values: 5                # 收錄門檻：事故前與當下都至少要有幾個不重複的值（未驗證泛化）
   # timeline_fields: [lot_id, carrier_id]  # 關聯時間線：哪些識別碼要把跨系統的日誌串起來（要在 id_fields 裡）；[] = 不做。
   #                                        # 工廠沒有 trace id，批號與載具就是關聯碼；只代表先後，不代表因果
 

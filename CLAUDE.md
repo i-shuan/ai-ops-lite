@@ -3,6 +3,7 @@
 ## 1. 架構紅線
 - **單一入口**：日誌（VictoriaLogs/ES）、Trace（VictoriaTraces/Tempo）、指標（VictoriaMetrics）與註記一律經 **Grafana Editor Token** 與 `DatasourceProxy` 存取，嚴禁直連資料源或產線 DB。
 - **偵測權在 Grafana**：平台不判異常、不加門檻。僅略過含 `[Test]`/`[測試]` 之規則（須列進 `problems`）。
+  唯一例外：**缺席證據的收錄門檻**（`logs.absence_alpha`、`absence_min_values`，2026-12-19 使用者決定）只決定要不要交給 LLM，不偵測異常、不觸發任何動作，等級最多間接；不准再加別的門檻。
 - **單進四出**：進＝Grafana Webhook；出＝註記、事故 API、修復請求、知識庫（無網址只記 `deliveries` 佔位）。不重啟、不改外部設定、不起子行程。
 - **修復只認標籤**：僅依 `aiops_remediation` 標籤觸發（預設關、僅限進行中事故與觸發中告警、每組只送一次）。**LLM 嚴禁觸發或選擇修復**。
 - **設定與部署**：唯一環境變數 `AIOPS_CONFIG_FILE`；機密（`config.yaml` / `*.secret.yaml`）不進 Git。服務單副本；快照為獨立 CronJob，共用 PostgreSQL（SQLite 限本機）。資料缺口在收集端或 `config.yaml` 修，不寫業務特判。

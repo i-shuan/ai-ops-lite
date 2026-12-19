@@ -119,8 +119,12 @@ def build_evidence(scenario: dict, grafana: Grafana, store, now: datetime, setti
     incidents = converge([], alerts, [], [(e["callee"], e["caller"]) for e in edges], now=now, close_after_seconds=300)
     assert len(incidents) == 1, f"{scenario['name']}：告警沒有收斂成一張事故（{len(incidents)} 張），案例的關係邊要補"
     [incident] = incidents
-    # 查證範圍跟服務走同一個 graph.scope（main.evidence_for），不然評估量不到陪查鄰居。案例沒有 Ontology 的邊
-    neighbors, cut = graph.scope(incident.services, edges, [], settings.evidence.max_neighbors)
+    # 查證範圍跟服務走同一個 graph.scope（main.evidence_for），不然評估量不到陪查鄰居。
+    # 案例的 ontology 是確立的 Ontology 邊（kind、a、b、key、detail），補上「不同天看過兩次」的欄位
+    seen = {"first_seen": (now - timedelta(days=2)).isoformat(), "last_seen": (now - timedelta(days=1)).isoformat(),
+            "runs_seen": 2, "runs_both_active": 2}
+    onto = [{**seen, "key": "", "detail": {}, **e} for e in scenario.get("ontology", [])]
+    neighbors, cut = graph.scope(incident.services, edges, onto, settings.evidence.max_neighbors)
     evidence = gather.collect_evidence(incident, edges, grafana, logs=store, id_fields=list(settings.id_fields), now=now, limits=settings.evidence,
                                        neighbors=neighbors, neighbors_cut=cut)
     overview = report.overview_text(report.overview(evidence, store.fields, settings.evidence.error_levels))

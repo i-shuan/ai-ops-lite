@@ -3,6 +3,7 @@
 
 時間都用「幾秒前」表示（相對於執行當下）。告警的 startsAt 比真正出事的時間晚是刻意的：規則通常有持續時間的條件。
 答案的欄位：
+  ontology 確立的 Ontology 邊（選填，kind、a、b、key；a、b 照字母序），查證範圍與缺席證據用得到
   source   因果鏈裡要出現的系統；清單 = 其中任何一個在鏈裡都算（兩端共同構成、證據分不出哪一端的情況）；
            "" = 正確答案是「還無法判定」；None = 這個案例不評
   any      摘要裡至少要出現其中一個詞（有講到重點）
@@ -139,6 +140,36 @@ SCENARIOS = [
                 + every(10, "pricing-svc", "ERROR", "price query {n} failed: cannot open database connection", start=205)
                 + every(20, "audit-log", "ERROR", "audit queue slow, retry {n}"),
         "source": "pricing-svc", "any": ["password", "密碼", "Login failed", "登入"],
+    },
+    # ── 2026-12-19 為第 6.4 步（缺席證據）加的兩題，比照 12/15 的結構，名稱與批號都是合成的 ──
+    {
+        "name": "s14_downstream_silently_stops_taking_lots",
+        "about": "上游告警，錯誤只寫等不到確認、沒寫是誰；下游沒告警、零錯誤，但事故期間上游的批號在下游集體消失（只剩心跳）。兩者之間只有確立的 shared_key",
+        "edges": [],
+        "ontology": [{"kind": "shared_key", "a": "line-ctl", "b": "pack-svc", "key": "lot_id↔lot_id"}],
+        "alerts": [("line-ctl", "Line control track-in failures", "P1", 150)],
+        "logs": [(ago, "line-ctl", "INFO", f"lot QX{5000 + i} tracked in at station 3", {"lot_id": f"QX{5000 + i}"})
+                 for i, ago in enumerate(range(2400, 0, -30))]
+                + [(ago, "pack-svc", "INFO", f"lot QX{5000 + i} packed", {"lot_id": f"QX{5000 + i}"})
+                   for i, ago in enumerate(range(2400, 0, -30)) if ago > 780]
+                + every(60, "pack-svc", "INFO", "heartbeat ok, worker {n} idle", start=780)
+                + [(ago, "line-ctl", "ERROR", f"track-in QX{5000 + i} not confirmed within 30s, will retry", {"lot_id": f"QX{5000 + i}"})
+                   for i, ago in enumerate(range(2400, 0, -30)) if ago <= 750],
+        "source": "pack-svc", "any": ["pack-svc"],
+    },
+    {
+        "name": "s15_lots_keep_flowing_cause_is_upstream",
+        "about": "反例：結構跟 s14 一樣，但下游的批號照常出現；原因是上游自己的設定檔壞了。缺席證據不能出現",
+        "edges": [],
+        "ontology": [{"kind": "shared_key", "a": "cut-ctl", "b": "seal-svc", "key": "lot_id↔lot_id"}],
+        "alerts": [("cut-ctl", "Cut control recipe failures", "P1", 150)],
+        "logs": [(ago, "cut-ctl", "INFO", f"lot QY{7000 + i} cut done", {"lot_id": f"QY{7000 + i}"})
+                 for i, ago in enumerate(range(2400, 0, -30))]
+                + [(ago, "seal-svc", "INFO", f"lot QY{7000 + i} sealed", {"lot_id": f"QY{7000 + i}"})
+                   for i, ago in enumerate(range(2400, 0, -30))]
+                + at([880], "cut-ctl", "ERROR", "recipe table reload failed: checksum mismatch in recipe-map v4.2")
+                + every(30, "cut-ctl", "ERROR", "recipe lookup {n} failed: recipe-map not loaded, using fallback", start=860),
+        "source": "cut-ctl", "any": ["recipe", "checksum", "設定"],
     },
 ]
 
