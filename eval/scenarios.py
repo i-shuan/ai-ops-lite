@@ -129,7 +129,7 @@ SCENARIOS = [
                 + every(9, "cim-eap", "ERROR", "recipe lookup {n} failed: recipe-map not loaded", start=220),
         "source": "cim-eap", "any": ["config", "設定", "recipe-map"],
     },
-    # ── 2026-12-19 為第 6.2 步（查證範圍）加的案例：先量出改前是錯的（README 第 12 節「新想法先加一個現在會錯的案例」）──
+    # ── 2026-12-19 為查證範圍（IPO-spec 第 4.2 節）加的案例：先量出改前是錯的（README 第 12 節「新想法先加一個現在會錯的案例」）──
     {
         "name": "s13_silent_downstream_has_the_cause",
         "about": "只有呼叫端告警，它的錯誤只寫回應 500、沒有指名誰；原因在沒告警的下游自己的日誌裡。另一個沒告警的下游只有平常就有的錯誤（不能被它帶偏）",
@@ -142,7 +142,7 @@ SCENARIOS = [
                 + every(20, "audit-log", "ERROR", "audit queue slow, retry {n}"),
         "source": "pricing-svc", "any": ["password", "密碼", "Login failed", "登入"],
     },
-    # ── 2026-12-19 為第 6.4 步（缺席證據）加的兩題，比照 12/15 的結構，名稱與批號都是合成的 ──
+    # ── 2026-12-19 為缺席證據（IPO-spec 第 4.3 節）加的兩題，比照 12/15 的結構，名稱與批號都是合成的 ──
     {
         "name": "s14_downstream_silently_stops_taking_lots",
         "about": "上游告警，錯誤只寫等不到確認、沒寫是誰；下游沒告警、零錯誤，但事故期間上游的批號在下游集體消失（只剩心跳）。兩者之間只有確立的 shared_key",
@@ -172,7 +172,7 @@ SCENARIOS = [
                 + every(30, "cut-ctl", "ERROR", "recipe lookup {n} failed: recipe-map not loaded, using fallback", start=860),
         "source": "cut-ctl", "any": ["recipe", "checksum", "設定"],
     },
-    # ── 2026-12-19 為第 9.11 節 B（人工覆寫檔）加的：剛上線的下游還沒有任何學到的關係，只有人工 pin 連得到 ──
+    # ── 2026-12-19 為人工覆寫檔（IPO-spec 第 4.4 節）加的：剛上線的下游還沒有任何學到的關係，只有人工 pin 連得到 ──
     {
         "name": "s16_pinned_new_downstream_has_the_cause",
         "about": "只有呼叫端告警，錯誤只寫 502、沒有指名誰；原因在剛上線、沒告警的下游自己的日誌裡。兩者之間沒有任何學到的關係"

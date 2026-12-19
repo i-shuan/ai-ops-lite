@@ -411,7 +411,7 @@ def _profile_logs(evidence: dict[str, Any], incident: Incident, store: LogStore,
 
 def _collect_neighbors(evidence: dict[str, Any], incident: Incident, store: LogStore, neighbors: list[dict[str, Any]], cut: int,
                        start: datetime, end: datetime, limits: EvidenceLimits) -> None:
-    """陪查鄰居（IPO-spec 第 9.2 節）：沒有告警、跟告警系統有關係的系統，只查**輕量**的一包：錯誤種類、每種一筆原文、
+    """陪查鄰居（IPO-spec 第 4.2 節）：沒有告警、跟告警系統有關係的系統，只查**輕量**的一包：錯誤種類、每種一筆原文、
     事故期間與事故前各幾筆。不查警告、識別碼、時間線、呼叫鏈、指標：鄰居平常就有的零星錯誤已經夠容易把模型帶偏。
     三次日誌查詢，不管幾個鄰居：最新的一批錯誤、各鄰居最早的幾筆（量大的鄰居不會把別人擠掉）、事故前後的次數。
     數不出次數的錯誤種類不給（分不出是新的還是平常就有的，給了只會帶偏）。告警系統的日誌查詢已經失敗就不查（同一個來源）。
@@ -473,7 +473,7 @@ def _absence_jobs(evidence: dict[str, Any], limit: int) -> list[dict[str, Any]]:
 
 def _collect_absence(evidence: dict[str, Any], incident: Incident, store: LogStore, start: datetime, end: datetime,
                      limits: EvidenceLimits) -> None:
-    """缺席證據（IPO-spec 第 9.10 節）：告警系統這段時間出現的業務鍵，在鄰居裡集體找不到。最後才做，鄰居那一包之後。
+    """缺席證據（IPO-spec 第 4.3 節）：告警系統這段時間出現的業務鍵，在鄰居裡集體找不到。最後才做，鄰居那一包之後。
     基準是事故前同長度的時間窗，用同一套查詢現量（快照存的是 24 小時的比例，尺度不同，只拿來排序）。
     查詢：告警系統抽樣 2 次（事故窗、事故前窗，所有鄰居共用）；每個鄰居反查 2 次、數日誌 1 次。最多 max_absence_checks 個鄰居。
     過了收錄門檻（absence.judge）才寫進 absence；鄰居一筆日誌都沒有是資料缺口，只寫 notes；其餘什麼都不寫（不把雜訊交給模型）。"""

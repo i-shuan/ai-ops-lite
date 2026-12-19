@@ -109,7 +109,7 @@ def run(settings: Settings, *, now: datetime, logs: Any, db: Database, grafana: 
 
 
 def _review_overrides(settings: Settings, db: Database) -> dict[str, Any] | None:
-    """人工覆寫檔的回頭清單（IPO-spec 第 9.11 節 B）：已經自動學到、可以刪的 pin，對不到東西的 block。只照實列出，不動覆寫檔。
+    """人工覆寫檔的回頭清單（IPO-spec 第 4.4 節）：已經自動學到、可以刪的 pin，對不到東西的 block。只照實列出，不動覆寫檔。
     沒設覆寫檔 = None；讀不到或格式錯 = {"error": ...}（服務那邊同樣不會套用）。"""
     if not settings.ontology_overrides_file:
         return None

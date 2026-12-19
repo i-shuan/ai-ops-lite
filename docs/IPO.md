@@ -1,11 +1,12 @@
-# aiops-lite IPO 資料規格與介面盤點
+# aiops-lite 介面契約（Input／Process／Output）
 
-唯讀盤點，沒有改任何程式。資料來源：`main`（`a8bb660`）的程式，以及在測試環境跑一輪實際流程所產生的內容。
+對接下游與各系統團隊用：進來的 Webhook、去查的資料、送 LLM 的證據、四個出口的格式、資料表。
+Ontology 快照、查證範圍、缺席證據、人工覆寫檔、同輪防風暴的規則在 `docs/IPO-spec.md`；使用與部署在 `README.md`。
 
-**範例怎麼來的（請先讀這段）**
+**範例怎麼來的**
 - 告警 Webhook、日誌、Trace、service graph、指標：都是從真的 Grafana 13.0.7 與各資料庫**錄下來的樣本**（`tests/fixtures/grafana13/`），經過真正的程式處理。
-- 下面所有「出口的 payload」是**真正的程式在這批樣本上產生的**（事故 `82fd2466ec5c`：mq-broker、cim-eap、amhs-mcs 三條告警，呼叫鏈失敗點在 mes-db）。
-- **LLM 的回答是我寫死的腳本**（不是真的模型說的），內容照錄下來的 `connection refused: mes-db:5432` 寫成 mes-db → cim-eap → mq-broker 的因果鏈。
+- 出口的 payload 是真正的程式在這批樣本上產生的（事故 `82fd2466ec5c`：mq-broker、cim-eap、amhs-mcs 三條告警，呼叫鏈失敗點在 mes-db）。
+- **範例裡的 LLM 回答是寫死的腳本**，不是真的模型說的；欄位結構由程式固定。
 - 事故 API、修復請求、知識庫的格式是本專案自訂，**還沒跟公司任何下游對過**。
 
 ---
@@ -13,18 +14,24 @@
 ## 0. 總覽
 
 ```
+Offline（每天，K8s CronJob：python -m src.snapshot）
+   日誌抽樣＋反查（經 Grafana）、service graph ──▶ ontology_edges（hosted_on、shared_key）、observed_calls（access_log、service_graph）、ontology_runs
+
+Inline（告警觸發）
 Grafana 告警 Webhook ─┐
                       ▼
-   落地(inbox) → debounce → 收斂成事故 → 收集證據(Logs/Traces/Graph/Metrics，皆經 Grafana Editor Token)
+   落地(inbox) → debounce → 收斂成事故 → 讀覆寫檔 ontology-overrides.yaml（每輪重讀）
                                               ▼
-                          一次 LLM 呼叫 → 檢查回答(幻覺／依據等級) → 結構化結果存 DB
+   同輪防風暴（附掛）→ 查證範圍（陪查鄰居、主機標籤）→ 收集證據（Logs/Traces/Graph/Metrics＋鄰居＋缺席，皆經 Grafana Editor Token）
+                                              ▼
+                          一次 LLM 呼叫 → 檢查回答(幻覺／依據等級／唯讀) → 結構化結果存 DB
                                               ▼
    ┌──────────────┬──────────────┬──────────────┬──────────────┐
    │ ① Grafana 註記 │ ② 事故 API   │ ③ 修復請求   │ ④ 知識庫     │
    │ (已啟用)      │ 無網址=佔位  │ 無網址或未啟用=佔位 │ 一律佔位     │
    └──────────────┴──────────────┴──────────────┴──────────────┘
 ```
-進只有 1 個（Webhook），出有 4 個。另有 `GET /healthz`（K8s 探針）不是資料出口。
+進只有 1 個（Webhook），出有 4 個。快照 CronJob 只讀日誌、只寫 aiops-lite 自己的資料庫，不是出口。另有 `GET /healthz`（K8s 探針）不是資料出口。
 
 ---
 
@@ -80,7 +87,7 @@ Grafana 告警 Webhook ─┐
 
 | 來源 | 路徑（經資料源代理 `/api/datasources/proxy/uid/<uid>`） | 取回什麼 | 設定鍵 |
 | --- | --- | --- | --- |
-| 日誌（二選一） | VictoriaLogs：LogsQL `/select/logsql/query`；Elasticsearch：`_msearch` | 錯誤日誌樣本、各錯誤種類事故前後次數、警告、批號／載具時間線、識別碼次數、Trace id 對應的日誌 | `logs.type`、`logs.datasource_uid` |
+| 日誌（二選一） | VictoriaLogs：LogsQL `/select/logsql/query`；Elasticsearch：`_msearch` | 錯誤日誌樣本、各錯誤種類事故前後次數、警告、批號／載具時間線、識別碼次數、Trace id 對應的日誌；陪查鄰居的錯誤種類與次數；缺席比對的抽樣與反查；快照的抽樣與反查 | `logs.type`、`logs.datasource_uid` |
 | Trace（二選一） | VictoriaTraces：Jaeger API；Tempo：搜尋＋OTLP（轉成 Jaeger 形狀） | 失敗的 Trace（含 span、錯誤、peer） | `traces.type`、`traces.datasource_uid` |
 | 系統關係 | Tempo 的 service graph 指標（Prometheus 型別資料源）：`traces_service_graph_request_total`、`_failed_total`、`_server_seconds`、`_client_seconds`；VictoriaTraces 用相依關係 | 誰呼叫誰、請求數、失敗數、延遲 p95／平均與事故前基線 | `traces.service_graph_datasource_uid` |
 | 指標走勢 | VictoriaMetrics（Prometheus 型別資料源）`query_range` | 設定的 PromQL 在事故前後的數值 | `metrics.datasource_uid`、`metrics.queries` |
@@ -97,12 +104,17 @@ Grafana 告警 Webhook ─┐
 | `error_patterns[]` | `{system, example, first_seen, during, before, new}` | 錯誤種類與事故前後次數 |
 | `warnings[]` | 同上 | 警告等級的日誌 |
 | `last_errors[]` | `{system, message, minutes_before_window}` 或 `{system, none_in_hours}` | 時間窗內沒有錯誤的系統往回找 |
+| `neighbors[]` | `{system, via[], alerting?, error_patterns[]}` | 陪查鄰居（沒有告警、跟告警系統有關係）：`via` 是被拉進來的原因（呼叫關係 `{source, hops}`、`{source: shared_key, key, member, fields, ratio}`，人工釘的帶 `pinned`）；`alerting: true`＝同一輪剛好也在告警；`error_patterns` 同下面的格式 |
+| `hosts` | `{系統: [主機]}` | 主機標籤：告警系統與鄰居各跑在哪幾台主機（快照最近一次看到的），不是關係 |
+| `absence[]` | `{system, neighbor, key, values, found, before_values, before_found, neighbor_logs}` | 缺席證據：只有數字，不放值；過了收錄門檻才有 |
+| `count_windows` | `{during_minutes, before_minutes}` | 次數比較的兩段長度 |
 | `timelines[]` | `{key, id, events[]}` | 同一批號／載具跨系統由舊到新 |
 | `call_chains[]` | `{trace_id, spans[{service, span, called_by, offset_ms, duration_ms, status, error, origin, attributes}]}` | 失敗請求的呼叫路徑；`origin: true` 是失敗點 |
 | `trace_logs[]` | `{trace_id, systems, events[]}` | 同一請求在各系統的日誌 |
 | `metrics[]` | `{system, metric, labels, baseline, during{min,max,last,max_at}, points[{t,v}]}` | 指標走勢，只做算術 |
 | `notes[]` | string | 撈不到的原因 |
-| `sources` | `{logs, call_chains, metrics}` ∈ off／failed／empty／ok | 每一包的狀態 |
+| `sources` | `{logs, call_chains, metrics, neighbors, absence}` ∈ off／failed／empty／ok | 每一包的狀態 |
+| `log_source`、`trace_source` | | 用的是哪一種日誌、Trace 來源 |
 | `window`、`window_minutes`、`baseline_minutes` | | 時間窗（事故前後多看 `logs.window_padding_minutes`，預設 10 分鐘） |
 
 ### 1.3 外部設定輸入（唯一的環境變數是 `AIOPS_CONFIG_FILE`）
@@ -115,7 +127,9 @@ Grafana 告警 Webhook ─┐
 | `webhook.token`、`webhook.port` | token 必 | Webhook 驗證與埠 |
 | `database.url` | 預設 `sqlite:///aiops-lite.db` | SQLite／PostgreSQL |
 | `llm.url`、`llm.model`、`llm.api_key` | 選（沒設 = 不分析） | OpenAI 相容端點 |
-| `logs.*`、`traces.*`、`metrics.*` | 選（沒設 uid = 沒有那包證據） | 證據來源與欄位對照 |
+| `logs.*`、`traces.*`、`metrics.*` | 選（沒設 uid = 沒有那包證據） | 證據來源與欄位對照；陪查鄰居與缺席證據的上限、收錄門檻（`logs.max_neighbors`、`logs.absence_*`） |
+| `ontology.*` | 選 | 快照的抽樣上限；`ontology.overrides_file`＝人工覆寫檔的路徑（每一輪重讀，格式見 `docs/IPO-spec.md` 第 4.4 節） |
+| `healthcheck.stuck_seconds` | 選（600） | 一輪卡多久 `/healthz` 回失敗；要大於一輪最長的耗時（`docs/IPO-spec.md` 第 4.5 節） |
 | `outputs.incident_api.{url,token}`、`outputs.remediation.{url,token,enabled}`、`outputs.rag.{url,token}` | 選（url 空 = 佔位） | 三個出口 |
 | `debounce_seconds`(60)、`followup_seconds`(60)、`close_after_seconds`(300) | 選 | 等多久分析、多久續跑、安靜多久結案 |
 | `timezone`、`log_level` | 選 | 註記時間顯示、記錄等級 |
@@ -142,12 +156,16 @@ Grafana 告警 Webhook ─┐
 3 學關係      本輪 firing 的系統：讀 service graph／Trace／日誌指名 → observed_calls 表           [graph.py]
 4 收斂        同系統合併；兩個都在告警且「其間有失敗的呼叫或錯誤日誌指名對方」才併成一張；
               併入進行中事故；成員全 resolved 後再安靜 close_after_seconds 才結案               [grouping.py]
-5 證據組裝    對來源發查詢 → 前處理（只歸類與計數，無門檻）→ 一包 evidence                       [evidence/]
-6 LLM 推論    組 prompt → 一次 call_llm → 解析 JSON                                              [rca.py]
-7 檢查        幻覺檢查：點名的系統／識別碼要在證據裡；依據等級由程式判（直接／間接／推測），
-              模型只能往下調成推測；失敗則 `[未經分析]` + 原因 + 直接列證據；LLM 失敗指數退避（60s 起，上限 1800s）  [rca.py／evidence/grade.py]
-8 存檔        結構化結果（chain、failure_kind、facts、evidence_brief、trace_id）→ incidents.analysis  [db.py]
-9 出口        ① 寫註記 ② 事故 API ③ 修復請求 ④ 知識庫；送失敗的下一輪重試                      [main.py／outputs.py]
+5 覆寫檔      重讀 ontology-overrides.yaml；讀不到或格式錯這一輪不套用、狀態 degraded          [overrides.py]
+6 同輪防風暴  照嚴重度、開始時間排序；系統全被前面分析成功的事故陪查涵蓋的，附掛（attached_to）、不分析  [main.py]
+7 證據組裝    查證範圍（graph.scope：陪查鄰居、主機標籤）→ 對來源發查詢 → 前處理（只歸類與計數，無門檻）
+              → 鄰居輕量查詢 → 缺席比對 → 一包 evidence                                         [graph.py／evidence/]
+8 LLM 推論    組 prompt → 一次 call_llm → 解析 JSON                                              [rca.py]
+9 檢查        幻覺檢查：點名的系統／識別碼要在證據裡；依據等級由程式判（直接／間接／推測），
+              模型只能往下調成推測；建議只准唯讀；失敗則 `[未經分析]` + 原因 + 直接列證據；
+              LLM 失敗指數退避（60s 起，上限 1800s）                                           [rca.py／evidence/grade.py]
+10 存檔       結構化結果（chain、failure_kind、facts、evidence_brief、trace_id）→ incidents.analysis  [db.py]
+11 出口       ① 寫註記 ② 事故 API ③ 修復請求 ④ 知識庫；送失敗的下一輪重試                      [main.py／outputs.py]
 ```
 一輪結果寫進 `rounds` 表（`ok`／`degraded`／`failed`）。
 
@@ -160,7 +178,7 @@ Grafana 告警 Webhook ─┐
 ```
 （錯誤日誌、次數比較、時間線、指標的實際內容見 §1.2 表與下方範例；整份證據每一節的真實內容在測試產出 `llm_request.json`。）
 
-**LLM 這一輪的輸入證據節**：【0 證據概況】【1 告警】【2 上下游關係】【3 錯誤日誌樣本】【4 識別碼次數】【3d 錯誤種類與次數】【5 關聯時間線】【6 呼叫鏈】【7 指標走勢】【補充】。
+**LLM 這一輪的輸入證據節**：【0 證據概況】【1 告警】【2 上下游關係】【3 錯誤日誌樣本】【4 識別碼次數】【3p 時間窗之前最後一筆錯誤】【3d 錯誤種類與次數】【3e 警告】【3h 主機】【3n 陪查鄰居】【3a 缺席證據】【5 關聯時間線】【6 呼叫鏈】【6b 請求的日誌】【7 指標走勢】【補充】。沒有內容的節不出現。
 
 ---
 
@@ -184,6 +202,7 @@ Grafana 告警 Webhook ─┐
 | `text` | string（HTML，行與行用 `<br>`） | 必 | 見下面的行結構 |
 
 `text` 的行（由上而下，沒有內容的行省略）：①標題行 ②`根因分析｜[LLM 推論]／[未經分析] …` ③因果鏈每一步一行（`• 系統：現象 → 建議：…`） ④`證據｜…`（只在日誌查了卻對不上或查詢失敗） ⑤`自動修復｜…` ⑥`快速檢視｜Logs｜Metrics｜Traces` ⑦時間與觸發告警連結。**依據等級不印在註記上。**
+附掛的事故（同輪防風暴）第 2 行是 `根因分析｜[未經分析] 已納入同一輪事故 X（系統）的分析…`，附 X 的註記標籤 `aiops-incident:X`，沒有因果鏈。
 
 **完整範例（結案後的註記，`快速檢視` 的網址省略）**
 ```json
@@ -307,9 +326,11 @@ Grafana 告警 Webhook ─┐
 | 表 | 用途 | 主要欄位 |
 | --- | --- | --- |
 | `inbox` | Webhook 落地，處理完刪除 | `id`、`received_at`、`alert`（JSON） |
-| `incidents` | 事故（含結構化分析） | `uid`、`status`、`severity`、`services`、`signals`、`started_at`、`ended_at`、`summary`、`analyzed`、`annotation_id`、`annotated`、`llm_failures`、`llm_next_try`、`candidates`、`evidence_note`、`actions_note`、`analysis`（JSON：chain、failure_kind、facts、evidence_brief、trace_id） |
+| `incidents` | 事故（含結構化分析） | `uid`、`status`、`severity`、`services`、`signals`、`started_at`、`last_seen_at`、`ended_at`、`resolved_at`、`alert_count`、`summary`、`analyzed`、`annotation_id`、`annotated`、`llm_failures`、`llm_next_try`、`candidates`、`evidence_note`、`actions_note`、`attached_to`（附掛到哪張事故，NULL＝沒有）、`analysis`（JSON：chain、failure_kind、facts、evidence_brief、trace_id）、`updated_at` |
 | `deliveries` | 三個出口處理過什麼（跨重啟保留、同內容只處理一次） | `channel`（incident_api／remediation／rag）、`dedupe_key`、`incident_uid`、`status`（placeholder／sent／failed）、`payload`（JSON，送出的或本來會送的）、`detail`、`attempts` |
-| `observed_calls` | 看到的系統關係 | `caller`、`callee`、`source`、`kind`、`first_seen`、`last_seen`、`times`（保留 `traces.graph_retention_days`） |
+| `observed_calls` | 看到的系統關係 | `caller`、`callee`、`source`（service_graph／trace／log／access_log）、`kind`、`first_seen`、`last_seen`、`times`（保留 `traces.graph_retention_days`） |
+| `ontology_edges` | 快照學到的結構（`hosted_on`、`shared_key`），不存業務鍵的值 | 見 `docs/IPO-spec.md` 第 2 節 |
+| `ontology_runs` | 每一次快照的涵蓋範圍、失敗、存取日誌對照、覆寫檔回頭清單 | 見 `docs/IPO-spec.md` 第 2 節 |
 | `rounds` | 每一輪的結果 | `started_at`、`finished_at`、`status`、`alerts`、`open_incidents`、`errors`（保留 90 天） |
 
 ---
@@ -322,5 +343,6 @@ Grafana 告警 Webhook ─┐
 4. **成功判定只看 HTTP 2xx**；沒有對回應內容做任何檢查。
 5. **`grade` 是依據等級、不是機率；`action` 是模型寫的建議文字，只給人看。** 下游不應拿它們自動執行。
 6. **`evidence` 是帶換行的字串，不是物件**。
-7. 範例裡的 LLM 回答是腳本；真模型的措辭會不同，但欄位結構由幻覺檢查與程式固定。
-8. **沒驗證**：沒有對真的下游送過；PostgreSQL 這版沒重跑；這份文件的範例用錄下來的樣本，不是產線資料。
+7. **附掛的事故**（同輪防風暴）沒有獨立欄位：`root_cause.analyzed=false`，`summary` 寫「已納入同一輪事故 X（系統）的分析」。要分辨就要換版號。
+8. 範例裡的 LLM 回答是腳本；真模型的措辭會不同，但欄位結構由幻覺檢查與程式固定。
+9. **沒驗證**：沒有對真的下游送過；範例用錄下來的樣本，不是產線資料。

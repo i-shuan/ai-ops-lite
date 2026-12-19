@@ -1,4 +1,4 @@
-"""人工覆寫檔 ontology-overrides.yaml（IPO-spec 第 9.11 節 B）：讀的時候疊上去（自動學到的 − block ＋ pin），每一輪重讀；
+"""人工覆寫檔 ontology-overrides.yaml（IPO-spec 第 4.4 節）：讀的時候疊上去（自動學到的 − block ＋ pin），每一輪重讀；
 格式錯整份不套用；只影響查證範圍（關係、陪查、缺席），永遠不拿來合併事故（R2）；資料庫照舊只存自動學的。"""
 from __future__ import annotations
 

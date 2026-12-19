@@ -160,7 +160,7 @@ def test_a_call_path_without_failures_does_not_merge_and_a_shared_hub_only_pulls
     assert incidents_of(w) == [["amhs-mcs", "mq-broker"], ["cim-eap"]]
     [alone] = [i for i in rows(w, dbmod.incidents) if json.loads(i["services"]) == ["cim-eap"]]
     [main] = [i for i in rows(w, dbmod.incidents) if json.loads(i["services"]) == ["amhs-mcs", "mq-broker"]]
-    # 同輪防風暴（IPO-spec 第 9.11 節 D，R2 唯一例外）：cim-eap 沒被合併，但它在主事故的陪查範圍裡（呼叫 mq-broker），
+    # 同輪防風暴（IPO-spec 第 4.5 節，R2 唯一例外）：cim-eap 沒被合併，但它在主事故的陪查範圍裡（呼叫 mq-broker），
     # 所以不另外問 LLM、附掛過去；註記照寫。改前這裡驗的是「cim-eap 自己問一次 LLM」，是使用者 2026-12-19 決定接受的代價
     assert alone["attached_to"] == main["uid"] and alone["annotation_id"] and "已納入同一輪事故" in alone["summary"]
     assert len(w.llm_calls) == 1

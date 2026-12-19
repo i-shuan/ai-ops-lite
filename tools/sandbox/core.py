@@ -310,7 +310,7 @@ def _edge_rows(edges: list[dict[str, Any]], calls: list[dict[str, Any]], fields:
 
 def _lines(edges: list[dict[str, Any]], calls: list[dict[str, Any]], fields: dict[str, set[str]]) -> list[dict[str, Any]]:
     """畫圖用：同一對節點（不分方向）只一條線，跟儀表板同樣的規則（顏色取最有份量的來源、全部是候選才畫虛線、箭頭照呼叫方向）。
-    只畫系統之間的關係：hosted_on 不畫成線，主機是節點的標籤（回傳的 hosts，IPO-spec 第 9.11 節 A）；表格照樣列出。"""
+    只畫系統之間的關係：hosted_on 不畫成線，主機是節點的標籤（回傳的 hosts，IPO-spec 第 4.2 節）；表格照樣列出。"""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in _relations([e for e in edges if e["kind"] != "hosted_on"], calls, fields):
         groups.setdefault(tuple(sorted((r["source"], r["target"]))), []).append(r)

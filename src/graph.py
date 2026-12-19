@@ -210,7 +210,7 @@ def prune(first: list[dict[str, Any]], second: list[dict[str, Any]], live: list[
 
 
 
-# ── 查證範圍（IPO-spec 第 9.2 節）：告警主體之外，還要順便查哪幾個沒有告警的系統 ──
+# ── 查證範圍（IPO-spec 第 4.2 節）：告警主體之外，還要順便查哪幾個沒有告警的系統 ──
 
 def scope(members: list[str], relations: list[dict[str, Any]], ontology_edges: list[dict[str, Any]],
           limit: int) -> tuple[list[dict[str, Any]], int]:
@@ -219,7 +219,7 @@ def scope(members: list[str], relations: list[dict[str, Any]], ontology_edges: l
     有一端是告警系統的邊，另一端是一跳；其餘的邊上、還不是一跳的系統是兩跳。ontology_edges 是 db.ontology_neighbors 的結果，**只用確立的**
     （不同天看過兩次，ontology.status）：候選的邊還可能是雜訊，不拿來擴大查詢。人工覆寫檔 pin 的邊（帶 pinned）視同確立，via 照實帶 pinned。
     排序：呼叫關係一跳 → 兩跳 → shared_key，同一種照傳進來的順序。每個鄰居帶 via：被拉進來的所有原因。
-    hosted_on 不拉鄰居（IPO-spec 第 9.11 節 A）：一台 IIS 掛十幾個站，同主機的多半無關；主機只當標籤（host_labels）。
+    hosted_on 不拉鄰居（IPO-spec 第 4.2 節）：一台 IIS 掛十幾個站，同主機的多半無關；主機只當標籤（host_labels）。
     只決定「要不要順便查」，不拿來合併事故（R2：grouping.failing_links 不讀這裡），也不代表它跟這次有關。
     limit 是查詢量的上限（logs.max_neighbors）；0 = 不查鄰居。"""
     if limit <= 0:
@@ -277,7 +277,7 @@ def host_labels(edges: list[dict[str, Any]], systems: list[str] | set[str]) -> d
 
 def shared_key_via(edge: dict[str, Any], neighbor: str) -> dict[str, Any]:
     """一條確立的 shared_key 邊 → 鄰居的 via：鍵、兩邊各是哪個欄位（「_msg」＝訊息文字）、快照量到的平常比例
-    （告警系統的值有多少比例出現在鄰居；快照沒從這個方向比過就沒有）。缺席證據（6.4）靠 fields 知道兩邊各查哪個欄位。"""
+    （告警系統的值有多少比例出現在鄰居；快照沒從這個方向比過就沒有）。缺席證據靠 fields 知道兩邊各查哪個欄位。"""
     detail = edge.get("detail") or {}
     fa, _, fb = (edge.get("key") or "").partition("↔")
     fields = {"a": fa, "b": fb, **(detail.get("key_fields") or {})}
