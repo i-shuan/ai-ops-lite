@@ -1,4 +1,4 @@
-"""查證範圍（IPO-spec 第 9.2 節，6.2）：告警系統之外，順便查哪幾個沒有告警的系統（陪查鄰居），以及它們怎麼進證據、怎麼評等級。
+"""查證範圍（IPO-spec 第 4.2 節）：告警系統之外，順便查哪幾個沒有告警的系統（陪查鄰居），以及它們怎麼進證據、怎麼評等級。
 R2 鎖死：hosted_on／shared_key／access_log 只拿來決定「要不要順便查」，永遠不拿來合併事故。"""
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def test_scope_orders_one_hop_then_two_hops_then_shared_key_and_skips_the_alerti
 
 
 def test_a_crowded_host_adds_no_neighbors_and_takes_none_of_the_limit():
-    """一台 IIS 掛 12 個站（IPO-spec 第 9.11 節 A）：同主機的站不會被拉進來，也不佔上限、不算被截掉。"""
+    """一台 IIS 掛 12 個站（IPO-spec 第 4.2 節）：同主機的站不會被拉進來，也不佔上限、不算被截掉。"""
     relations = [call("web", "api", 1)]
     same_host = [onto("hosted_on", "web", "IIS1")] + [onto("hosted_on", f"site-{i}", "IIS1") for i in range(12)]
     got, cut = graph.scope(["web"], relations, same_host, 5)
@@ -153,7 +153,7 @@ def test_a_lone_alert_gets_its_quiet_neighbors_checked_after_its_own_evidence(wo
 
 
 def test_a_crowded_host_becomes_a_label_in_the_prompt_not_a_dozen_neighbors(world):
-    """整條流程（IPO-spec 第 9.11 節 A）：mq-broker 跟 12 個站住同一台主機。提示詞有主機標籤，同主機的站一個都沒被陪查。"""
+    """整條流程（IPO-spec 第 4.2 節）：mq-broker 跟 12 個站住同一台主機。提示詞有主機標籤，同主機的站一個都沒被陪查。"""
     w = world
     db = dbmod.Database(w.settings.database_url)
     run = db.start_run(T0 - timedelta(days=2), T0 - timedelta(days=1), T0)
@@ -186,7 +186,7 @@ def test_r2_shared_key_same_host_and_access_log_never_merge_two_alerting_systems
 
 
 def test_a_shared_key_neighbor_carries_which_field_to_check_on_each_side_and_the_usual_ratio():
-    """缺席證據（6.4）要知道兩邊各查哪個欄位：a、b 照字母序排，告警系統可能在任一端。比例取「告警系統的值在鄰居裡」那個方向。"""
+    """缺席證據要知道兩邊各查哪個欄位：a、b 照字母序排，告警系統可能在任一端。比例取「告警系統的值在鄰居裡」那個方向。"""
     edge = {**onto("shared_key", "line-ctl", "pack-svc", "lot_id↔LOT"),
             "detail": {"key_fields": {"a": "lot_id", "b": "LOT"}, "ratio": {"a_in_b": 0.92, "b_in_a": 0.5}}}
     [mine], _ = graph.scope(["line-ctl"], [], [edge], 5)

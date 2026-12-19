@@ -192,7 +192,7 @@ def process(settings: Settings, *, now: datetime | None = None, grafana_transpor
         except ov.OverridesError as e:
             overrides = ov.NONE
             errors.append(f"Ontology 覆寫檔這一輪沒有套用：{e}")
-        # 同輪上色（IPO-spec 第 9.11 節 D）：照嚴重度、開始時間分析；分析成功的事故，它這次的陪查鄰居記成「被它涵蓋」。
+        # 同輪上色（IPO-spec 第 4.5 節）：照嚴重度、開始時間分析；分析成功的事故，它這次的陪查鄰居記成「被它涵蓋」。
         # 系統全被涵蓋的事故不另外查日誌、問 LLM，附掛過去（R2 唯一例外：只決定要不要分析，不合併、不改 failing_links）。
         # covered 只活在這一輪，不設 TTL（R5）；附掛本身是事故的事實（attached_to），下一輪才不會被重新分析
         alerting = {s for i in incidents if i.status == "open" for s in i.services}
@@ -293,7 +293,7 @@ def _wait_out(inc: grouping.Incident, now: datetime) -> None:
 def evidence_for(settings: Settings, db: Database, grafana: Grafana, inc: grouping.Incident, graph_edges: list[dict[str, Any]],
                  now: datetime, alerting: set[str] | frozenset[str] = frozenset(), overrides: ov.Overrides = ov.NONE) -> dict[str, Any]:
     """這張事故的一包證據（學到的關係 + 照設定建的日誌與 Trace 來源）。分析用它；日誌沙盒（tools/sandbox）也用它，看到的跟分析的是同一包。
-    查證範圍：關係（呼叫關係與確立的 shared_key）上沒有告警的系統當陪查鄰居，只查輕量的一包（graph.scope、IPO-spec 第 9.2 節）。
+    查證範圍：關係（呼叫關係與確立的 shared_key）上沒有告警的系統當陪查鄰居，只查輕量的一包（graph.scope、IPO-spec 第 4.2 節）。
     告警系統與鄰居各帶主機標籤（快照最近一次看到的 hosted_on）；同主機不會變成鄰居。
     alerting 是這一輪別張事故正在告警的系統：鄰居剛好也在告警的標 alerting（提示詞照實寫，不寫成「沒有告警」）。"""
     relations = relations_for(settings, db, inc, graph_edges, now, overrides)
@@ -304,7 +304,7 @@ def evidence_for(settings: Settings, db: Database, grafana: Grafana, inc: groupi
         if n["system"] in alerting:
             n["alerting"] = True
     systems = list(inc.services) + [n["system"] for n in neighbors]
-    hosts = graph.host_labels(db.hosted_on_edges(systems), systems)   # 主機是標籤（IPO-spec 第 9.11 節 A）
+    hosts = graph.host_labels(db.hosted_on_edges(systems), systems)   # 主機是標籤（IPO-spec 第 4.2 節）
     return gather.collect_evidence(
         inc, relations, grafana, logs=log_store(settings, grafana),
         traces=trace_store(settings, grafana), id_fields=list(settings.id_fields), now=now, limits=settings.evidence,
@@ -355,7 +355,7 @@ def _analyze(settings: Settings, db: Database, grafana: Grafana, inc: grouping.I
 
 
 def _released(db: Database, inc: grouping.Incident, by_uid: dict[str, grouping.Incident]) -> bool:
-    """附掛的事故這一輪要不要解除（IPO-spec 第 9.11 節 D）：成員或嚴重度變了，或它附掛的那張已經結案、找不到。
+    """附掛的事故這一輪要不要解除（IPO-spec 第 4.5 節）：成員或嚴重度變了，或它附掛的那張已經結案、找不到。
     兩個都是事件，不是時間門檻（R5）。"""
     if inc.fresh:
         return True

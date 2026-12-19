@@ -1,7 +1,7 @@
-"""人工覆寫 Ontology 的關係（IPO-spec 第 9.11 節 B）：`ontology-overrides.yaml`，放 Git、掛載進容器，**每一輪重讀**。
+"""人工覆寫 Ontology 的關係（IPO-spec 第 4.4 節）：`ontology-overrides.yaml`，放 Git、掛載進容器，**每一輪重讀**。
 
 資料庫照舊只存自動學的、照舊禁止手改；這裡的東西只在**讀的時候**疊上去（自動學到的 − block ＋ pin），兩邊互不覆蓋。
-只影響「查證範圍」：提示詞第 2 節的關係、6.2 陪查、6.4 缺席。**永遠不拿來合併事故**：grouping.failing_links 只看這一輪的
+只影響「查證範圍」：提示詞第 2 節的關係、陪查鄰居、缺席比對。**永遠不拿來合併事故**：grouping.failing_links 只看這一輪的
 失敗呼叫與錯誤指名，不讀資料庫、也不讀這裡（R2）。只靠 pin 拉進來的系統等級最多推測（程式判，pin 不會讓它變成證據）。
 
 格式（未知的鍵、type、缺 reason、pin 缺 added_at 都是格式錯；格式錯整份不套用，不沿用上一版）：
@@ -11,7 +11,7 @@
         services: [svc-a, svc-b]
         reason: 兩邊都印出預設值 NONE 造成假邊
     pin:
-      - type: shared_key            # 視同確立；fields 寫兩邊各用哪個欄位（6.4 缺席比對要用）
+      - type: shared_key            # 視同確立；fields 寫兩邊各用哪個欄位（缺席比對要用）
         services: [line-ctl, new-pack-svc]
         fields: {line-ctl: lot_id, new-pack-svc: batch_no}
         reason: 新系統上線冷啟動，先手動補邊
@@ -22,7 +22,7 @@
         reason: 新系統還沒接 Trace
         added_at: 2026-12-19
 
-hosted_on 不開放覆寫：主機是節點的標籤（第 9.11 節 A），host.name 寫錯要在收集端修。
+hosted_on 不開放覆寫：主機是節點的標籤（IPO-spec 第 4.2 節），host.name 寫錯要在收集端修。
 系統名稱不比對資料庫：冷啟動的名稱本來就還沒出現。每天的快照另外列出「已經學到、可以刪的 pin」與「對不到東西的 block」。
 沒有過期（R5）：要人回頭清。"""
 from __future__ import annotations

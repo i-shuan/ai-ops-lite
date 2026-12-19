@@ -1,5 +1,5 @@
 {{- if .Values.ontology.overrides }}
-# 人工覆寫檔（IPO-spec 第 9.11 節 B）。內容放 Git 的 values，helm upgrade 更新這個 ConfigMap；
+# 人工覆寫檔（IPO-spec 第 4.4 節）。內容放 Git 的 values，helm upgrade 更新這個 ConfigMap；
 # 服務與快照都整個目錄掛載（不用 subPath），每一輪重讀，不重啟。
 apiVersion: v1
 kind: ConfigMap

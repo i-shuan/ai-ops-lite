@@ -55,7 +55,7 @@ incidents = sa.Table(
     sa.Column("candidates", sa.Text),      # 可以是 NULL（舊資料、沒有經過 LLM）
     sa.Column("evidence_note", sa.Text),   # 可以是 NULL（舊資料、還沒收集過證據）
     sa.Column("actions_note", sa.Text),    # 註記上「自動修復｜…」那一行；可以是 NULL（沒有修復流程）
-    sa.Column("attached_to", sa.String(32)),   # 附掛到哪張事故（同輪防風暴，IPO-spec 第 9.11 節 D）；NULL＝沒有附掛
+    sa.Column("attached_to", sa.String(32)),   # 附掛到哪張事故（同輪防風暴，IPO-spec 第 4.5 節）；NULL＝沒有附掛
     # suggestions 欄位（2026-11-29 以前「下一步建議｜…」那一行）：建議改成綁在每一步上（analysis 的 chain），舊的資料庫裡留著、不再讀寫
     sa.Column("analysis", sa.Text),        # JSON：分析的結構化結果（chain、failure_kind、facts、evidence_brief、trace_id）。
     #                                        上面三欄是它排好版的文字；舊資料是 NULL

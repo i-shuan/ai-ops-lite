@@ -45,7 +45,7 @@ def test_detail_round_trips_as_json(db):
 
 
 def test_neighbors_are_shared_keys_only_and_hosts_come_back_separately(db):
-    """IPO-spec 第 9.11 節 A：同主機不是鄰居。hosted_on 不進 ontology_neighbors（也就不佔它的上限），另外由 hosted_on_edges 取。"""
+    """IPO-spec 第 4.2 節：同主機不是鄰居。hosted_on 不進 ontology_neighbors（也就不佔它的上限），另外由 hosted_on_edges 取。"""
     run = db.start_run(T0, T0, T0)
     db.upsert_ontology_edges([
         edge("hosted_on", "svc-a", "host-01"), edge("hosted_on", "svc-c", "host-01"), edge("hosted_on", "svc-x", "host-02"),
