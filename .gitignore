@@ -7,3 +7,4 @@ __pycache__/
 config.yaml
 secrets.values.yaml
 *.secret.yaml
+secrets.local.yaml

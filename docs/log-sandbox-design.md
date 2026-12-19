@@ -161,4 +161,7 @@ src.logs.VictoriaLogs ──▶ src.grafana.Grafana ──transport──▶ 沙
 - 實測過：`tests/test_sandbox.py` 12 個（頁籤二 5 個：只問日誌、不送任何別的請求；跟正式一樣不因為只有存取日誌的呼叫就合併；沒說要問就不問 LLM、問的時候只用 llm 那一段的網址與金鑰；HTTP；行首等級）。
   全套測試 SQLite 521 過，1 個失敗是 `test_server` 既有的 WinError 10053 不穩。
   瀏覽器上傳三種格式的模擬日誌、跑快照、重播 lot-gw：撈到那筆多行的錯誤、關係帶出快照學到的存取日誌呼叫、證據概況、送給 LLM 的內容（1941 字）、註記預覽都正常，主控台沒有錯誤。
-- 沒測過：**對真的 LLM 問一次**（`--llm` 那條路只用假的 LLM 回應測過；沙盒用的是正式的 `_analyze`，但沒有拿真的模型走過一遍）；真的現場日誌；PostgreSQL。
+- 對真的 LLM 問過一次（2026-12-19，OpenRouter `openai/gpt-6-luna`，模擬日誌重播 lot-gw）：11 秒回來、通過檢查（`[LLM 推論]`）。
+  因果鏈第一步是 lot-gw（直接證據，引用那筆多行錯誤的原文、事故前 0 次 → 期間 1 次）；recipe-svc 只因為存取日誌的關係被列成別的解釋（推測），
+  模型自己寫明「不足以證明 recipe-svc 是故障源」。送出 1941 字。
+- 沒測過：真的現場日誌；PostgreSQL；別的模型。
